@@ -1,0 +1,54 @@
+# Autofilled by tools/new_project_layout/probe_disc.py from your legal dump.
+# Review before shipping. Runtime quirks / overlay seeds still need hand work.
+
+[game]
+name = "FF1Origins"
+id = "SLUS-01541"
+players = 1
+exe = "disc/SLUS_015.41"
+disc = "/home/salemkitty/Projects/FF1Origins-disc/Final Fantasy Origins (v1.1).cue"
+load_address = "0x80160000"
+entry_pc = "0x80178EDC"
+text_size = "0x00037000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+out_dir = "disc"
+bin_name = "Final Fantasy Origins (v1.1).bin"
+cue_name = "Final Fantasy Origins (v1.1).cue"
+boot_exe = "SLUS_015.41"
+known_sizes = [589557024]
+known_md5 = [
+  "3ec86e30d99c75e64a04e9f5828a904f",
+]
+known_sha1 = [
+  "495620e1c35756f53f1d0cbec9ee000f947eb79b",
+]
+known_crc32 = [
+  "d41ab110",
+]
+
+[recompiler]
+seeds = "seeds/ghidra_funcs.txt"
+out_dir = "generated"
+strict = true
+
+[runtime]
+window_title = "FF1Origins Recompiled"
+memcard_dir = "saves"
+overlay_cache = true
+
+[video]
+renderer = "opengl"
+aspect_ratio = "4:3"
+
+[controller]
+default_mode = "digital"
+
+# Online mount gate: digests + track count + optional TOC fingerprint
+# (see docs/NETPLAY.md).
+[netplay]
+require_cue = true
+required_tracks = 1
+required_disc_fp = "1fcf46101c1edf322b3c610474dbdc23f3f72f974110e552f5ebb3bd1540003c"

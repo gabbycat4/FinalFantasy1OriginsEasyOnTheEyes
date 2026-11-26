@@ -1,0 +1,13 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "FF1Origins",
+  "system": "PS1",
+  "type": "recomp",
+  "toolchain": "psxrecomp",
+  "status": "exploring",
+  "project": "FF1OriginsRecomp",
+  "original": {
+    "region": "USA",
+    "serial": "SLUS-01541"
+  }
+}
