@@ -82,3 +82,14 @@ Fix (patches/0001-native-boot-use-game-toml-exe.patch, applied in the psxrecomp 
 exe (text_guard_exe_path) into the native boot; log line now names the exe. FF1 gets a0=1, a1=0 at entry,
 the same values the menu's Exec(…,1,0) would pass. Initial SP still from SYSTEM.CNF STACK (801fff00).
 Step 3d: rebuild only (no regenerate), expect 'native kernel boot entry=0x80010ee4 (exe disc/FF1/START.UP)'.
+
+## Step 3d result (user, Nov 26 06:25): FF1 BOOTS DIRECTLY (no Origins menu). Battle, town, save, town run
+(Origins' own run button) all work. run2.log clean: 'native kernel boot entry=0x80010ee4 (exe .../disc/FF1/START.UP)',
+bios phase end=game_entry frame=0; no warnings/errors. Overlays: overlay_region_floor 0x84000 (= FF1 text end);
+7 captures so far in build-release/overlay_captures.json (first at 0x800C4000, 28,676 bytes), autocompiled with gcc
+into build-release/cache/SLUS-01541. NEVER publish overlay_captures.json (copyrighted code). Save: saves/card1.mcd.
+Pacing today: 'host panel 239.8 Hz does not match guest cadence; keeping 59.94 Hz pacing' + wall-clock pacer
+16.68 ms, synchronized swaps on the 240 Hz panel => each game picture is shown ~4x (the judder to fix in Step 5).
+Renderer: OpenGL, internal resolution 4x, supersampling 4x (antialiasing on, texture filter nearest).
+Framework frame trace (docs/FRAME_TRACE.md, PSX_FRAME_TRACE) is for stereo/VR frames only -> Step 4 needs our
+own per-picture log (as in the plan).
