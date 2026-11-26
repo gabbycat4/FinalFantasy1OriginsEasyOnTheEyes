@@ -1,0 +1,61 @@
+diff --git a/runtime/include/native_bios_boot.h b/runtime/include/native_bios_boot.h
+index 15e1349d..5af559fa 100644
+--- a/runtime/include/native_bios_boot.h
++++ b/runtime/include/native_bios_boot.h
+@@ -12,7 +12,10 @@ struct CPUState;
+  * device and text-image guard setup. Invalid inputs leave guest state intact.
+  * This prepares the launch state; the native kernel service provider owns
+  * interrupt and vector dispatch. */
++/* exe_path: the game.toml [game] exe; looked up on the disc by name (root,
++ * then last dir + name) before the SYSTEM.CNF BOOT file. Empty = SYSTEM.CNF. */
+ bool psx_prepare_native_bios_boot(CPUState &cpu, const std::string &disc,
+-                                 std::string &error);
++                                 std::string &error,
++                                 const std::string &exe_path = std::string());
+ 
+ constexpr uint32_t PSX_NATIVE_BOOT_RETURN = 0x80000000u | PSX_NATIVE_BOOT_RETURN_PHYS;
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index abd619d8..29ccfce3 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -23798,7 +23798,8 @@ session_reboot:
+ #if defined(PSX_NATIVE_KERNEL) && PSX_NATIVE_KERNEL
+     {
+         std::string boot_error;
+-        if (!psx_prepare_native_bios_boot(cpu, resolved_disc.string(), boot_error)) {
++        if (!psx_prepare_native_bios_boot(cpu, resolved_disc.string(), boot_error,
++                                          text_guard_exe_path)) {
+             std::fprintf(stderr, "psxrecomp: native kernel startup: %s\n", boot_error.c_str());
+             return 1;
+         }
+@@ -23809,7 +23810,8 @@ session_reboot:
+         // first dispatch, so publish the initial register context through its
+         // existing guest-ABI writer before it takes ownership.
+         psx_sched_save_context(&cpu, psx_sched_current_tcb(&cpu), cpu.pc);
+-        std::fprintf(stdout, "psxrecomp: native kernel boot entry=0x%08x\n", cpu.pc);
++        std::fprintf(stdout, "psxrecomp: native kernel boot entry=0x%08x (exe %s)\n", cpu.pc,
++                     text_guard_exe_path.empty() ? "SYSTEM.CNF" : text_guard_exe_path.c_str());
+     }
+ #else
+     {
+diff --git a/runtime/src/native_bios_boot.cpp b/runtime/src/native_bios_boot.cpp
+index 522e2837..f65d31e6 100644
+--- a/runtime/src/native_bios_boot.cpp
++++ b/runtime/src/native_bios_boot.cpp
+@@ -52,13 +52,14 @@ void clear_span(uint32_t address, uint32_t size) {
+ } // namespace
+ 
+ bool psx_prepare_native_bios_boot(CPUState &cpu, const std::string &disc,
+-                                 std::string &error) {
++                                 std::string &error,
++                                 const std::string &exe_path) {
+     uint32_t bytes = 0;
+     std::string name;
+     std::optional<PsxDiscBootHeader> header;
+     std::optional<PsxDiscSystemConfig> config;
+     std::unique_ptr<uint8_t, decltype(&std::free)> payload(
+-        psx_read_disc_boot_image("", disc, &bytes, &name, &header, &config), &std::free);
++        psx_read_disc_boot_image(exe_path, disc, &bytes, &name, &header, &config), &std::free);
+     if (!payload || !header || !config) {
+         error = "cannot read a valid disc boot executable and SYSTEM.CNF";
+         return false;

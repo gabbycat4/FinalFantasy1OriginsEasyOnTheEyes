@@ -70,3 +70,15 @@ runtime finds it on the disc by its last dir+name). game.toml exe/load/entry/tex
 check_boot_exe.sh: names agree (START.UP). Seeds: 464 JAL targets + entry from FF1/START.UP (menu had 166).
 Open: SYSTEM.CNF STACK 801fff00 is used for the initial SP (FF1's header says 801ffff0) - only matters if
 something odd shows up at boot. Disc stays in ~/Projects/FF1Origins-disc (game.toml disc = absolute path).
+
+## Step 3c result (user, Nov 26 06:19): build OK; window showed the ORIGINS MENU (FF1 / FF2 / Push START);
+choosing FF1 quit. Log: 'native kernel boot entry=0x80178edc' (= the menu) although game.toml exe = FF1;
+text guard armed 0x80010000..0x80084001 local EXE (FF1 code was compiled). Picking FF1 -> menu called BIOS
+A(43h) Exec(80196db0, 1, 0) -> 'native BIOS service unavailable: a0:43' -> bios phase exit_no_game_entry.
+Cause (framework): psx_prepare_native_bios_boot() passed "" as exe_path to psx_read_disc_boot_image, so
+the native kernel ALWAYS boots SYSTEM.CNF's BOOT file, even though its header says 'configured disc executable'.
+Also: the native kernel has no Exec, so the menu route can never start FF1 in this build anyway.
+Fix (patches/0001-native-boot-use-game-toml-exe.patch, applied in the psxrecomp submodule): pass game.toml
+exe (text_guard_exe_path) into the native boot; log line now names the exe. FF1 gets a0=1, a1=0 at entry,
+the same values the menu's Exec(…,1,0) would pass. Initial SP still from SYSTEM.CNF STACK (801fff00).
+Step 3d: rebuild only (no regenerate), expect 'native kernel boot entry=0x80010ee4 (exe disc/FF1/START.UP)'.
