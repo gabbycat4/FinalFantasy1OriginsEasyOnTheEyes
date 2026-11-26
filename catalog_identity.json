@@ -3,7 +3,7 @@
   "game": {
     "name": "FF1Origins",
     "id": "SLUS-01541",
-    "boot_exe": "SLUS_015.41"
+    "boot_exe": "FF1/START.UP"
   },
   "marketing": {
     "description": "",
@@ -28,9 +28,9 @@
     "disc_fp": "1fcf46101c1edf322b3c610474dbdc23f3f72f974110e552f5ebb3bd1540003c"
   },
   "exe": {
-    "load_address": "0x80160000",
-    "entry_pc": "0x80178EDC",
-    "text_size": "0x00037000",
+    "load_address": "0x80010000",
+    "entry_pc": "0x80010EE4",
+    "text_size": "0x00074000",
     "stack_base": "0x801FFFF0"
   },
   "seeds": {

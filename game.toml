@@ -5,11 +5,12 @@
 name = "FF1Origins"
 id = "SLUS-01541"
 players = 1
-exe = "disc/SLUS_015.41"
+# FF1 only: boot FF1/START.UP directly, never the compilation menu (SLUS_015.41)
+exe = "disc/FF1/START.UP"
 disc = "/home/salemkitty/Projects/FF1Origins-disc/Final Fantasy Origins (v1.1).cue"
-load_address = "0x80160000"
-entry_pc = "0x80178EDC"
-text_size = "0x00037000"
+load_address = "0x80010000"
+entry_pc = "0x80010EE4"
+text_size = "0x00074000"
 stack_base = "0x801FFFF0"
 
 # Digests are for data Track 01 (first BINARY FILE / TRACK 01).
@@ -17,7 +18,7 @@ stack_base = "0x801FFFF0"
 out_dir = "disc"
 bin_name = "Final Fantasy Origins (v1.1).bin"
 cue_name = "Final Fantasy Origins (v1.1).cue"
-boot_exe = "SLUS_015.41"
+boot_exe = "START.UP"
 known_sizes = [589557024]
 known_md5 = [
   "3ec86e30d99c75e64a04e9f5828a904f",

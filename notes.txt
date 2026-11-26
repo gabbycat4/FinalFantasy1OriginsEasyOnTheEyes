@@ -1,0 +1,72 @@
+# FF1 Origins recomp notes (Final Fantasy Origins USA, FF1 only)
+
+## Phase 0 (Nov 26, Claude, reading only; nothing built or measured yet)
+Read: ../FinalFantasyOriginsrecomp.txt (v2), ../WarriorsOfTheEternalSunRecomp/notes.txt Phases 3-6,
+../SawGodEasyOnTheEyes/eyes/notes.txt.
+Folder already holds: "Final Fantasy Origins (v1.1).bin/.cue" (589,557,024 bytes, user's own dump),
+SCPH1001.BIN (retail BIOS dump, optional; OpenBIOS is the default). "v1.1" in the file name:
+check which revision this is against Redump in Step 2.
+Framework: PSXRecomp (github.com/mstan/psxrecomp; header also names RetroPortingToolKit/psxrecomp).
+README Linux build: recompiler (cmake -S recompiler), tools/regen_bios.sh --config bios/OpenBIOS.toml,
+runtime (cmake -S runtime ... -DPSX_RECOMP_UI=OFF, target psx-runtime). Framework clone lives in
+~/Projects/psxrecomp, never next to game data. Game projects are scaffolded with
+tools/new_project_layout/setup_project.sh --disc X.cue [--bios Y] --dir DIR (Step 3).
+Docs to read after the clone: GAME_PROJECT_SETUP, MOD_PACKAGES, AOT_SHARDING, ENHANCEMENTS,
+ARCHITECTURE, EXECUTION_MODEL, BUILDING.
+
+## Step 1 (Nov 26): build PSXRecomp on CachyOS -- results go here
+Framework clone: ~/Projects/psxrecomp, commit d880ed91 (2026-11-26 01:55 -0800, PR #1019 from
+RetroPortingToolKit), origin github.com/mstan/psxrecomp. Built OK on CachyOS (user, Nov 26):
+recompiler, regen_bios OpenBIOS, runtime target psx-runtime -> runtime/build/PSXRecomp (9.1 MB),
+"BIOS backends linked: OpenBIOS", Vulkan backend found (glslc), psx-beetle skipped (no
+libmednafen_psx.a; that is the reference emulator for comparisons, not needed now).
+Warnings only: DEFAULT_BIOS_PATH absolute -> falls back to relative bios/OpenBIOS.BIN (fine);
+stb_image -Wstringop-overflow (third-party, harmless). No supported test game owned -> skipped.
+docs/FRAME_GENERATION.md (read): old interpolation paths (crossfade, draw-list interpolation,
+replay) are RETIRED; the replacement needs per-title scene metadata (3D objects, cameras), only
+an Ape Escape pilot exists (midpoint 60 FPS; display-rate pilot PSX_GEOMETRY_DISPLAY_RATE=1, OpenGL,
+120/144 Hz, one extra picture per pair). It never infers motion from screen positions. => Nothing
+usable for a 2D 240 Hz world map; our in-between pictures stay our own work (as in the plan).
+
+## Step 2 (Nov 26, Claude): the disc
+Dump: CRC32 d41ab110, MD5 3ec86e30d99c75e64a04e9f5828a904f, SHA1 495620e1c35756f53f1d0cbec9ee000f947eb79b.
+CRC = the ORIGINAL release ("v1.0" / Redump "Final Fantasy Origins (USA)"); v1.1 = Rev 1 has CRC
+7daa9f2f. So the file name "(v1.1)" is wrong; the disc is the first pressing. Single data track
+MODE2/2352, 250,662 sectors, volume date 2002-12-23. (Redump SHA1 itself not yet compared.)
+SYSTEM.CNF: BOOT=cdrom:\SLUS_015.41;1  TCB 4  EVENT 16  STACK 801fff00
+Files (LBA, bytes):
+  SLUS_015.41      24      227,328  PS-X EXE, load 80160000, pc 80178edc = the compilation MENU.
+                                    Names \FF1\START.UP;1 and \FF2\START.UP;1 (it launches either).
+  FF2/START.UP    136      643,072  FF2 program (never used)
+  FF2/DATA.BIN    450   69,349,376  FF2 data (never used)
+  FF1/START.UP  34313      477,185  PS-X EXE, load 80010000, size 475,136, pc 80010ee4 = FF1's core.
+                                    716 function returns. Names every FF1 .PAK + BGM.DAT; does NOT name
+                                    SLUS_015.41 or FF2. Contains "BASLUS-01541FF1" (memory-card save name).
+  FF1/*.PAK  OPENING NEWGAME MAP EVENT SHOP SAVE PUZZLE CAMP OMAKE ART PHOTO BATTLE ENDING MUSIC
+             SOUND NPC MINI (+ BG MS IMAGE.DAT EFFECT.DAT MAP.DAT BGM.DAT SE.DAT ART_DAT OMAKE_BG EVENT.GRP)
+             PAKs look compressed (word 0 = unpacked size > file size, LZ-style flag bytes; MUSIC.PAK
+             shows a MIPS 'addiu sp,sp,-40' fragment) -> likely the compressed code overlays, one per
+             game mode (title/new game/map/event/shop/save/15-puzzle/camp menu/extras/gallery/battle/
+             ending). PSXRecomp captures overlays from RAM after the game unpacks them, so packing is ok.
+  M1/OPENING.STR 88503  35.9 MB  movie (probably FF1's opening), M2/OPENING.STR 64766 48.6 MB (FF2's?)
+  DATA3.BIN     250000  1 MB of zeros (padding)
+FF1-only plan: the FF1 program is a separate, complete PS-X EXE that never refers back to the menu.
+Option A (simplest): boot FF1/START.UP directly instead of SLUS_015.41 (project/boot setting or a
+SYSTEM.CNF-equivalent). Risk: the menu may set something up first (movie, sound, a value in RAM
+that FF1 reads, e.g. which game/"return to menu"). Option B: patch the menu to pick FF1 at once.
+Try A first in Step 3; compare with the normal route through the menu.
+
+## Step 3a (Nov 26): folder renamed FF1OriginsRecomp -> FF1Origins-disc (disc + BIOS + these notes) so
+setup_project.sh can create a fresh repo (it refuses an existing folder; dumps stay outside the repo).
+Note: probe_disc.py always takes the boot EXE from SYSTEM.CNF (the menu SLUS_015.41); the runtime looks
+up game.toml exe by basename at the disc root, then by its last dir+name (FF1/START.UP works).
+Plan: scaffold as-is (no Generate), then Claude retargets game.toml/CMake/codegen/seeds to FF1/START.UP.
+
+## Step 3b (Nov 26): project scaffolded (commit 7256b24, menu as boot), then Claude retargeted it to FF1:
+FF1/START.UP sha256 51856285c1a47e1e1f822dfc0f75138ace9ca080edf858961d1078cb7cbceb52, pc 80010EE4, load 80010000,
+text 0x74000, sp 801FFFF0. Copied to disc/START.UP (generate's boot_path) and disc/FF1/START.UP (game.exe;
+runtime finds it on the disc by its last dir+name). game.toml exe/load/entry/text/boot_exe, CMakeLists GEN_MARKER
++ GLOB, codegen_setup.c marker, symbols.toml + psx_symbols.h BootEntry, catalog_identity.json -> START.UP / FF1.
+check_boot_exe.sh: names agree (START.UP). Seeds: 464 JAL targets + entry from FF1/START.UP (menu had 166).
+Open: SYSTEM.CNF STACK 801fff00 is used for the initial SP (FF1's header says 801ffff0) - only matters if
+something odd shows up at boot. Disc stays in ~/Projects/FF1Origins-disc (game.toml disc = absolute path).

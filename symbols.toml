@@ -4,8 +4,8 @@
 # See psxrecomp/docs/SYMBOLS.md.
 
 [[func]]
-pc = 0x80178EDC
+pc = 0x80010EE4
 name = "BootEntry"
 emit = false
 status = "guessed"
-note = "SYSTEM.CNF / EXE entry PC (probe seed)"
+note = "FF1/START.UP entry PC (FF1 booted directly, menu skipped)"

@@ -4,6 +4,6 @@
  */
 #pragma once
 
-/* guessed: SYSTEM.CNF / EXE entry PC (probe seed) */
-#define PSX_FN_BootEntry 0x80178EDCu
-#define func_80178EDC BootEntry  /* alias */
+/* guessed: FF1/START.UP entry PC (FF1 booted directly, menu skipped) */
+#define PSX_FN_BootEntry 0x80010EE4u
+#define func_80010EE4 BootEntry  /* alias */
