@@ -53,3 +53,14 @@ default_enabled = false
 [[plugin]]
 feature = "hide-poison-flash"
 id = "ff1.hide-poison"
+
+[[feature]]
+id = "hide-critical-flash"
+name = "Hide Critical Hit Flash"
+description = "Enabled by default. On a critical hit the game turns the whole battle area white for one moment. With this on, that white flash is not shown; the hit, its damage and its sound are unchanged. Turn it off to see the original flash. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "hide-critical-flash"
+id = "ff1.hide-crit"

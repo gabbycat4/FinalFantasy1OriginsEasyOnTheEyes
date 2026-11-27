@@ -1,0 +1,38 @@
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-11-27 22:39:54.757000000 +0000
++++ b/runtime/src/gpu.c	2026-11-27 22:39:54.759000000 +0000
+@@ -7974,12 +7974,34 @@
+     if (s_ff1l_on == 1 && s_ff1l_in) gr_ff1_layer_mark(4, (int)g, 0, 0, 0);
+     return 1;
+ }
++/* FF1OriginsRecomp patch 0006 (PSX_FF1_HIDE_CRIT=1): a critical hit is one
++ * step of a white flat rect (GP0 62h, colour FFFFFF, E1 semi mode 1 = additive)
++ * over the battle area, 240x148 at (8,8) (measured gpudump-20261127-173911).
++ * That rect is not drawn. Other white flashes of exactly that shape go too. */
++static int s_ff1c_on = -1;
++static unsigned long long s_ff1c_n = 0;
++static int ff1_crit_skip(uint8_t op) {
++    if (op != 0x62 && op != 0x63) return 0;
++    if (s_ff1c_on < 0) {
++        const char *e = getenv("PSX_FF1_HIDE_CRIT");
++        s_ff1c_on = (e && e[0] == '1') ? 1 : 0;
++        if (s_ff1c_on) fprintf(stdout, "psxrecomp: FF1 hide critical hit flash: on\n");
++    }
++    if (!s_ff1c_on) return 0;
++    if ((gp0_cmd_buf[0] & 0xFFFFFFu) != 0xFFFFFFu) return 0;
++    const int w = (int)(gp0_cmd_buf[2] & 0xFFFFu), h = (int)(gp0_cmd_buf[2] >> 16);
++    if (w != 240 || h != 148) return 0;
++    if (++s_ff1c_n % 20 == 1)
++        fprintf(stdout, "psxrecomp: FF1 hide critical hit flash: %llu hidden\n", s_ff1c_n);
++    return 1;
++}
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
+     ff1l_note_cmd(opcode);
+     if (ff1_poison_skip(opcode)) return;
++    if (ff1_crit_skip(opcode)) return;
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+     if (ws_view_camera_addr || ws_view_manual || g_bg2d_host_size) {

@@ -15,6 +15,9 @@
  * replaced by a quarter-strength tint that fades in and out (patch 0005,
  * PSX_FF1_CALM_POISON=1). Without Smooth Motion the flash is simply left out.
  *
+ * Hide Critical Hit Flash: the one-step white flash over the battle area on
+ * a critical hit is not drawn (patch 0006, PSX_FF1_HIDE_CRIT=1).
+ *
  * Activation runs once per launch, after the launcher commits the mod plan and
  * before the renderer, the render thread and the present thread start, so
  * setting the runtime's own switches here is enough. setenv(..., 0) never
@@ -64,6 +67,11 @@ static void ff1_hide_poison_activate(void) {
     fprintf(stdout, "psxrecomp: Hide Poison Flash is on\n");
 }
 
+static void ff1_hide_crit_activate(void) {
+    ff1_default("PSX_FF1_HIDE_CRIT", "1");
+    fprintf(stdout, "psxrecomp: Hide Critical Hit Flash is on\n");
+}
+
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
     (void)psx_mod_register_activation_plugin("ff1.smooth-motion",
                                              ff1_smooth_motion_activate);
@@ -73,4 +81,6 @@ PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
                                              ff1_calm_poison_activate);
     (void)psx_mod_register_activation_plugin("ff1.hide-poison",
                                              ff1_hide_poison_activate);
+    (void)psx_mod_register_activation_plugin("ff1.hide-crit",
+                                             ff1_hide_crit_activate);
 }

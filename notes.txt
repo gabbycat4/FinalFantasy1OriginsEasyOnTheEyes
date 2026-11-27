@@ -386,3 +386,10 @@ Env PSX_FF1_CALM_POISON=1 (plugin ff1.calm-poison, default On). Log: 'FF1 calm p
 Syntax-checked -Wall (gpu.c, gpu_gl_renderer.c); GLSL not compiled here.
 Step 6.1 RESULT (user 16:05, run28/run29): works; user picked strength 0.1 -> default now 0.10. New switch "Hide
 Poison Flash Completely" (default Off, plugin ff1.hide-poison: CALM_POISON=1 + STRENGTH=0 = no flash, no tint).
+
+## Step 6.3 (user request 17:31: critical hit flash, default hidden) - measure gpudump-20261127-173911 (battle)
+Critical hit = ONE step (f17854) of GP0 62h colour FFFFFF, E1 semi 1 (additive) over the battle area 240x148 at
+(8,8), drawn after the battle picture and the menu borders. patches/0006-ff1-hide-critical-flash.patch:
+gpu.c ff1_crit_skip: 62h/63h, colour exactly FFFFFF, size exactly 240x148 -> not drawn (PSX_FF1_HIDE_CRIT=1;
+log every 20th: 'FF1 hide critical hit flash: N hidden'). Switch "Hide Critical Hit Flash" default ON (flash hidden).
+Any other white flash of exactly that shape (maybe some spells) is hidden too - not seen yet.
