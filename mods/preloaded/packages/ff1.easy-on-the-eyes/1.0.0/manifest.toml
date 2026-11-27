@@ -20,3 +20,14 @@ default_enabled = true
 [[plugin]]
 feature = "smooth-motion"
 id = "ff1.smooth-motion"
+
+[[feature]]
+id = "smooth-people"
+name = "Smooth People"
+description = "Enabled by default. Needs Smooth Motion. Townspeople glide evenly instead of hopping one pixel ten times a second, and the party and townspeople move in quarter-pixel steps with the map while you walk. People are shown up to one pixel (about 0.1 s) behind where the game has them; the game itself is unchanged. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "smooth-people"
+id = "ff1.smooth-people"

@@ -7,6 +7,10 @@
  * render thread, present thread with 16 slots, the display clock (2-period
  * delay), the FF1 layer snapshots and the 240 Hz in-between pictures.
  *
+ * Smooth People: townspeople and the party move on their own between game
+ * steps (patch 0004, PSX_FF1_PEOPLE=1). Needs Smooth Motion; without it,
+ * nothing changes.
+ *
  * Activation runs once per launch, after the launcher commits the mod plan and
  * before the renderer, the render thread and the present thread start, so
  * setting the runtime's own switches here is enough. setenv(..., 0) never
@@ -40,7 +44,14 @@ static void ff1_smooth_motion_activate(void) {
     fprintf(stdout, "psxrecomp: Smooth Motion (240 Hz) is on\n");
 }
 
+static void ff1_smooth_people_activate(void) {
+    ff1_default("PSX_FF1_PEOPLE", "1");
+    fprintf(stdout, "psxrecomp: Smooth People is on\n");
+}
+
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
     (void)psx_mod_register_activation_plugin("ff1.smooth-motion",
                                              ff1_smooth_motion_activate);
+    (void)psx_mod_register_activation_plugin("ff1.smooth-people",
+                                             ff1_smooth_people_activate);
 }

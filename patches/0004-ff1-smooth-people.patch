@@ -1,0 +1,388 @@
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-11-27 11:10:26.420000000 +0000
++++ b/runtime/src/gpu.c	2026-11-27 11:10:26.424000000 +0000
+@@ -7925,6 +7925,29 @@
+         s_ff1l_marks++;
+     }
+     s_ff1l_cls = cls;
++    /* patch 0004 (Smooth People): every textured 4-point piece of a fixed run
++     * (people are built from 8x8 / 16x8 pieces, GP0 2Ch-2Fh) is reported as
++     * 3 PIECE (x0|y0<<16, x1|y1<<16, CLUT) in draw-area pixels, so the
++     * backend can move each person on its own between game steps. */
++    if (!cls && (op & 0xFC) == 0x2C) {
++        int ax1, ay1, ax2, ay2;
++        gr_get_draw_area(&ax1, &ay1, &ax2, &ay2);
++        int mnx = 1 << 20, mny = 1 << 20, mxx = -(1 << 20), mxy = -(1 << 20);
++        for (int v = 0; v < 4; v++) {
++            const uint32_t wv = gp0_cmd_buf[1 + 2 * v];
++            int x = (int)(wv & 0x7FFu), y = (int)((wv >> 16) & 0x7FFu);
++            if (x & 0x400) x -= 0x800;
++            if (y & 0x400) y -= 0x800;
++            x += draw_offset_x - ax1; y += draw_offset_y - ay1;
++            if (x < mnx) mnx = x;
++            if (y < mny) mny = y;
++            if (x > mxx) mxx = x;
++            if (y > mxy) mxy = y;
++        }
++        const uint32_t pa = (uint32_t)(uint16_t)(int16_t)mnx | ((uint32_t)(uint16_t)(int16_t)mny << 16);
++        const uint32_t pb = (uint32_t)(uint16_t)(int16_t)mxx | ((uint32_t)(uint16_t)(int16_t)mxy << 16);
++        gr_ff1_layer_mark(3, (int)pa, (int)pb, (int)(gp0_cmd_buf[2] >> 16), 0);
++    }
+ }
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-11-27 11:10:26.420000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-11-27 11:10:26.425000000 +0000
+@@ -10040,12 +10040,24 @@
+  * the first (map) snapshot instead (eye check of the sorting). */
+ #define FF1_MAX_LAYERS 6
+ #define FF1_FRAMES 4
++/* patch 0004 (Smooth People): sprite pieces (GP0 2Ch-2Fh in fixed runs) and the
++ * people they form. A person is one CLUT's touching pieces; it can span two
++ * layers (feet under the roofs, head above). */
++#define FF1_MAX_PIECES 64
++#define FF1_MAX_PEOPLE 24
++#define FF1_MAX_TRACKS 32
++#define FF1_MAX_SPR 32
++typedef struct { int16_t x0, y0, x1, y1; uint16_t clut; uint8_t layer, person; } Ff1Piece;
++typedef struct { int x0, y0, x1, y1, clut; uint32_t tid; float wx, wy, dx, dy, nx, ny; } Ff1Person;
+ typedef struct Ff1Frame {
+     GLuint tex[FF1_MAX_LAYERS], fbo[FF1_MAX_LAYERS];
+     int    cls[FF1_MAX_LAYERS];
+     int    n, x, y, w, h, scale, cur, px, py, has_phase, overflow, state;  /* state 0 free 1 drawing 2 shown */
+     int    tw[FF1_MAX_LAYERS], th[FF1_MAX_LAYERS];
+     uint64_t id;
++    Ff1Piece  pc[FF1_MAX_PIECES]; int npc, pc_ovf;   /* patch 0004 */
++    Ff1Person pp[FF1_MAX_PEOPLE]; int npp;
++    int people_move, people_lag;
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10054,6 +10066,14 @@
+ static GLuint   s_ff1_prog = 0, s_ff1_comp_tex = 0, s_ff1_comp_fbo = 0;
+ static int      s_ff1_comp_w = 0, s_ff1_comp_h = 0;
+ static GLint    s_ff1_uL[FF1_MAX_LAYERS], s_ff1_uN, s_ff1_uCls0, s_ff1_uCls1, s_ff1_uShift, s_ff1_uRect;
++static GLint    s_ff1_uNs, s_ff1_uSr, s_ff1_uSx;                      /* patch 0004 */
++static int      s_ff1_ppl = -1;
++typedef struct { uint32_t id; int clut, seen, since; float wx, wy, dx, dy, per; } Ff1Track;
++static Ff1Track s_ff1t[FF1_MAX_TRACKS];
++static int      s_ff1_nt = 0;
++static uint32_t s_ff1_tids = 0;
++static int      s_ff1_M[2] = { 0, 0 };   /* sum of map moves: world = screen - M */
++static struct { uint64_t resets, people, lagged, still_pairs, real_comp, spr_ovf, pc_ovf; int last_people, last_tracks; } s_ff1ps;
+ static struct { uint64_t presents, finals, pairs, inb, zero, nopair, gap, ovf, nophase, notmap, size; } s_ff1st;
+ 
+ static const char *FF1_COMP_FS =
+@@ -10061,15 +10081,30 @@
+     "in vec2 v_uv; out vec4 o;\n"
+     "uniform sampler2D L0, L1, L2, L3, L4, L5;\n"
+     "uniform int u_n; uniform ivec4 u_cls0; uniform ivec2 u_cls1; uniform vec2 u_shift;\n"
+-    "vec2 at(int c){ return v_uv - (c == 1 ? u_shift : vec2(0.0)); }\n"
++    /* patch 0004: person rects (uv x0,y0,x1,y1) per layer and their shift (uv) */
++    "uniform int u_ns; uniform vec4 u_sr[32]; uniform vec4 u_sx[32];\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
++    "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
++    "void lay(int i, int cls, sampler2D A, sampler2D B, inout vec4 c){\n"
++    "  if (cls == 1) { vec2 u = v_uv - u_shift; vec4 a = textureLod(A, u, 0.0);\n"
++    "    if (differ(a, textureLod(B, u, 0.0))) c = a; return; }\n"
++    "  bool hit = false, old = false;\n"
++    "  for (int s = 0; s < u_ns; s++) {\n"
++    "    if (int(u_sx[s].z + 0.5) != i) continue;\n"
++    "    if (inr(v_uv, u_sr[s])) old = true;\n"
++    "    vec2 q = v_uv - u_sx[s].xy;\n"
++    "    if (inr(q, u_sr[s])) { vec4 a = textureLod(A, q, 0.0);\n"
++    "      if (differ(a, textureLod(B, q, 0.0))) { c = a; hit = true; } }\n"
++    "  }\n"
++    "  if (!hit && !old) { vec4 a = textureLod(A, v_uv, 0.0); if (differ(a, textureLod(B, v_uv, 0.0))) c = a; }\n"
++    "}\n"
+     "void main(){\n"
+-    "  vec4 c = texture(L0, at(u_cls0.x)); vec2 u; vec4 a;\n"
+-    "  if (u_n > 1) { u = at(u_cls0.y); a = texture(L1, u); if (differ(a, texture(L0, u))) c = a; }\n"
+-    "  if (u_n > 2) { u = at(u_cls0.z); a = texture(L2, u); if (differ(a, texture(L1, u))) c = a; }\n"
+-    "  if (u_n > 3) { u = at(u_cls0.w); a = texture(L3, u); if (differ(a, texture(L2, u))) c = a; }\n"
+-    "  if (u_n > 4) { u = at(u_cls1.x); a = texture(L4, u); if (differ(a, texture(L3, u))) c = a; }\n"
+-    "  if (u_n > 5) { u = at(u_cls1.y); a = texture(L5, u); if (differ(a, texture(L4, u))) c = a; }\n"
++    "  vec4 c = textureLod(L0, v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0)), 0.0);\n"
++    "  if (u_n > 1) lay(1, u_cls0.y, L1, L0, c);\n"
++    "  if (u_n > 2) lay(2, u_cls0.z, L2, L1, c);\n"
++    "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
++    "  if (u_n > 4) lay(4, u_cls1.x, L4, L3, c);\n"
++    "  if (u_n > 5) lay(5, u_cls1.y, L5, L4, c);\n"
+     "  o = c; }\n";
+ 
+ static int ff1_env(int *cache, const char *name) {
+@@ -10120,6 +10155,7 @@
+         Ff1Frame *F = &s_ff1f[idx];
+         F->x = a; F->y = b; F->w = c; F->h = d; F->scale = s_hr_scale;
+         F->n = 0; F->cur = -1; F->has_phase = 0; F->overflow = 0; F->state = 1; F->id = ++s_ff1_ids;
++        F->npc = 0; F->pc_ovf = 0; F->npp = 0; F->people_move = 0; F->people_lag = 0;
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10133,12 +10169,21 @@
+     } else if (op == 2) {                            /* MOVE: map moved (a,b) since the last frame; c = sure */
+         F->px = a; F->py = b; F->has_phase = c ? 1 : 0;
+         if (F->cur < 0) F->cur = 1;
++    } else if (op == 3) {                            /* PIECE (patch 0004): bbox a=(x0,y0) b=(x1,y1), c = CLUT */
++        if (F->cur != 0 || F->n >= FF1_MAX_LAYERS) return;
++        if (F->npc >= FF1_MAX_PIECES) { F->pc_ovf = 1; return; }
++        Ff1Piece *Q = &F->pc[F->npc++];
++        Q->x0 = (int16_t)(a & 0xFFFF); Q->y0 = (int16_t)((uint32_t)a >> 16);
++        Q->x1 = (int16_t)(b & 0xFFFF); Q->y1 = (int16_t)((uint32_t)b >> 16);
++        Q->clut = (uint16_t)c; Q->layer = (uint8_t)F->n; Q->person = 255;
+     }
+ }
+ 
+ /* Compose frame P's layers with the map shifted by (sx, sy) native px into the
+  * composite texture. Returns 1 on success. GL state is restored. */
+-static int ff1_compose(const Ff1Frame *P, float sx, float sy) {
++/* t = k/4 of the way to the next frame; people = move people by their own
++ * shifts (patch 0004: lag + t * movement), else they stay as drawn. */
++static int ff1_compose(const Ff1Frame *P, float sx, float sy, float t, int people) {
+     const int W = P->w * P->scale, H = P->h * P->scale;
+     if (!s_ff1_prog) {
+         s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
+@@ -10151,6 +10196,9 @@
+             s_ff1_uCls1 = p_glGetUniformLocation(s_ff1_prog, "u_cls1");
+             s_ff1_uShift = p_glGetUniformLocation(s_ff1_prog, "u_shift");
+             s_ff1_uRect = p_glGetUniformLocation(s_ff1_prog, "u_uv_rect");
++            s_ff1_uNs = p_glGetUniformLocation(s_ff1_prog, "u_ns");
++            s_ff1_uSr = p_glGetUniformLocation(s_ff1_prog, "u_sr");
++            s_ff1_uSx = p_glGetUniformLocation(s_ff1_prog, "u_sx");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+@@ -10195,6 +10243,35 @@
+     p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
+     p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
+     p_glUniform2f(s_ff1_uShift, sx / (float)P->w, sy / (float)P->h);
++    {   /* patch 0004: one rect per (person, layer) */
++        float sr[FF1_MAX_SPR * 4], sxv[FF1_MAX_SPR * 4];
++        int ns = 0;
++        for (int i = 0; people && i < P->npp; i++) {
++            const Ff1Person *q = &P->pp[i];
++            const float ox = q->dx - q->wx + t * q->nx, oy = q->dy - q->wy + t * q->ny;
++            for (int L = 1; L < P->n; L++) {
++                int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20), any = 0;
++                for (int j = 0; j < P->npc; j++) {
++                    const Ff1Piece *Q = &P->pc[j];
++                    if (Q->person != i || Q->layer != L) continue;
++                    any = 1;
++                    if (Q->x0 < x0) x0 = Q->x0;
++                    if (Q->y0 < y0) y0 = Q->y0;
++                    if (Q->x1 > x1) x1 = Q->x1;
++                    if (Q->y1 > y1) y1 = Q->y1;
++                }
++                if (!any) continue;
++                if (ns >= FF1_MAX_SPR) { s_ff1ps.spr_ovf++; break; }
++                sr[ns * 4 + 0] = (float)x0 / (float)P->w; sr[ns * 4 + 1] = (float)y0 / (float)P->h;
++                sr[ns * 4 + 2] = (float)x1 / (float)P->w; sr[ns * 4 + 3] = (float)y1 / (float)P->h;
++                sxv[ns * 4 + 0] = ox / (float)P->w; sxv[ns * 4 + 1] = oy / (float)P->h;
++                sxv[ns * 4 + 2] = (float)L; sxv[ns * 4 + 3] = 0.f;
++                ns++;
++            }
++        }
++        p_glUniform1i(s_ff1_uNs, ns);
++        if (ns) { p_glUniform4fv(s_ff1_uSr, ns, sr); p_glUniform4fv(s_ff1_uSx, ns, sxv); }
++    }
+     /* Rendering INTO a texture: window row 0 is texel row 0 (bottom-up), while
+      * the snapshots hold VRAM's top row at texel row 0. Sample v = 0 at the
+      * viewport's bottom so the composite keeps the snapshots' orientation
+@@ -10217,6 +10294,115 @@
+     return 1;
+ }
+ 
++/* ---- patch 0004: Smooth People -------------------------------------------
++ * Townspeople walk 1 px every 6 game steps (10 hops/s, measured
++ * gpudump-20261127-055956), the party 1 px per step. Each person is tracked in
++ * WORLD pixels (screen minus the summed map moves). Its shown position d
++ * follows its real position w at 1/period px per step, period = steps between
++ * its last two hops (<= 8), so a 10 Hz hop becomes an even glide; d never
++ * lags more than 1 px and never overshoots. Period 1 (the party) = no lag. */
++static int ff1_people_on(void) {
++    return ff1_env(&s_ff1_ppl, "PSX_FF1_PEOPLE") && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") &&
++           pt_display_clock_active();
++}
++static void ff1_follow(float *d, float w, float per) {
++    float e = w - *d;
++    if (e > 2.f || e < -2.f) { *d = w; return; }          /* a jump: no glide */
++    if (e > 1.f) { *d = w - 1.f; e = 1.f; } else if (e < -1.f) { *d = w + 1.f; e = -1.f; }
++    const float st = 1.f / (per < 1.f ? 1.f : per);
++    if (e > st) *d += st; else if (e < -st) *d -= st; else *d = w;
++}
++static int ff1_find(int *par, int x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; }
++static void ff1_people_group(Ff1Frame *F) {
++    int par[FF1_MAX_PIECES], map[FF1_MAX_PIECES];
++    for (int i = 0; i < F->npc; i++) { par[i] = i; map[i] = -1; }
++    for (int i = 0; i < F->npc; i++)
++        for (int j = i + 1; j < F->npc; j++) {
++            const Ff1Piece *A = &F->pc[i], *B = &F->pc[j];
++            if (A->clut != B->clut) continue;
++            if (A->x0 > B->x1 + 1 || B->x0 > A->x1 + 1 || A->y0 > B->y1 + 1 || B->y0 > A->y1 + 1) continue;
++            const int ra = ff1_find(par, i), rb = ff1_find(par, j);
++            if (ra != rb) par[rb] = ra;
++        }
++    F->npp = 0;
++    for (int i = 0; i < F->npc; i++) {
++        Ff1Piece *Q = &F->pc[i];
++        const int r = ff1_find(par, i);
++        if (map[r] < 0) {
++            if (F->npp >= FF1_MAX_PEOPLE) continue;
++            map[r] = F->npp++;
++            Ff1Person *q = &F->pp[map[r]];
++            memset(q, 0, sizeof *q);
++            q->x0 = Q->x0; q->y0 = Q->y0; q->x1 = Q->x1; q->y1 = Q->y1; q->clut = Q->clut;
++        } else {
++            Ff1Person *q = &F->pp[map[r]];
++            if (Q->x0 < q->x0) q->x0 = Q->x0;
++            if (Q->y0 < q->y0) q->y0 = Q->y0;
++            if (Q->x1 > q->x1) q->x1 = Q->x1;
++            if (Q->y1 > q->y1) q->y1 = Q->y1;
++        }
++        Q->person = (uint8_t)map[r];
++    }
++}
++/* P = the previous shown frame when F continues it (same scene, sure map
++ * move mx,my), else NULL (a cut: forget everyone). */
++static void ff1_people_track(Ff1Frame *F, Ff1Frame *P, int mx, int my) {
++    ff1_people_group(F);
++    F->people_move = 0; F->people_lag = 0;
++    if (F->pc_ovf) { s_ff1ps.pc_ovf++; P = NULL; }
++    if (!P) { s_ff1_nt = 0; s_ff1_M[0] = s_ff1_M[1] = 0; s_ff1ps.resets++; }
++    else { s_ff1_M[0] += mx; s_ff1_M[1] += my; }
++    for (int t = 0; t < s_ff1_nt; t++) s_ff1t[t].seen = 0;
++    for (int i = 0; i < F->npp; i++) {
++        Ff1Person *q = &F->pp[i];
++        const float wx = (float)(q->x0 - s_ff1_M[0]), wy = (float)(q->y0 - s_ff1_M[1]);
++        q->wx = wx; q->wy = wy; q->dx = wx; q->dy = wy; q->tid = 0;
++        int best = -1; float bd = 1e9f;
++        for (int t = 0; t < s_ff1_nt; t++) {
++            const Ff1Track *T = &s_ff1t[t];
++            if (T->seen || T->clut != q->clut) continue;
++            const float ex = fabsf(wx - T->wx), ey = fabsf(wy - T->wy);
++            if (ex <= 3.f && ey <= 3.f && ex + ey < bd) { bd = ex + ey; best = t; }
++        }
++        if (best < 0) {
++            if (s_ff1_nt >= FF1_MAX_TRACKS) continue;
++            Ff1Track *T = &s_ff1t[s_ff1_nt++];
++            T->id = ++s_ff1_tids; T->clut = q->clut; T->seen = 1; T->since = 1000;
++            T->wx = wx; T->wy = wy; T->dx = wx; T->dy = wy; T->per = 1.f;
++            q->tid = T->id;
++            continue;
++        }
++        Ff1Track *T = &s_ff1t[best];
++        T->seen = 1;
++        if (T->since < 1000) T->since++;
++        if (wx != T->wx || wy != T->wy) {                    /* a hop */
++            if (T->since <= 8) T->per = (float)T->since;
++            T->since = 0;
++        }
++        T->wx = wx; T->wy = wy;
++        ff1_follow(&T->dx, wx, T->per);
++        ff1_follow(&T->dy, wy, T->per);
++        q->tid = T->id; q->dx = T->dx; q->dy = T->dy;
++        if (q->dx != q->wx || q->dy != q->wy) F->people_lag = 1;
++    }
++    int k = 0;
++    for (int t = 0; t < s_ff1_nt; t++) if (s_ff1t[t].seen) s_ff1t[k++] = s_ff1t[t];
++    s_ff1_nt = k;
++    s_ff1ps.last_people = F->npp; s_ff1ps.last_tracks = s_ff1_nt;
++    s_ff1ps.people += (uint64_t)F->npp;
++    if (F->people_lag) s_ff1ps.lagged++;
++    if (!P) return;
++    for (int i = 0; i < P->npp; i++) {          /* where P's people go by F */
++        Ff1Person *p = &P->pp[i];
++        float ndx = p->dx, ndy = p->dy;
++        for (int j = 0; p->tid && j < F->npp; j++)
++            if (F->pp[j].tid == p->tid) { ndx = F->pp[j].dx; ndy = F->pp[j].dy; break; }
++        p->nx = (ndx - p->dx) + (float)mx;
++        p->ny = (ndy - p->dy) + (float)my;
++        if (p->nx != 0.f || p->ny != 0.f || p->dx != p->wx || p->dy != p->wy) P->people_move = 1;
++    }
++}
++
+ /* At a present of (disp rect): finalize the frame drawn there, decide the
+  * in-between pair with the previously shown frame. Returns the finalized
+  * frame (or NULL) and, via *pair_prev, the previous frame when in-betweens
+@@ -10241,16 +10427,29 @@
+     Ff1Frame *P = (s_ff1_last >= 0 && s_ff1f[s_ff1_last].state == 2) ? &s_ff1f[s_ff1_last] : NULL;
+     if (P && P != F) P->state = 2;
+     s_ff1_last = (int)(F - s_ff1f);
+-    if (!P || P == F)                     { s_ff1st.nopair++;  return F; }
+-    if (P->id + 1 != F->id)               { s_ff1st.gap++;     return F; }
+-    if (P->overflow || F->overflow)       { s_ff1st.ovf++;     return F; }
+-    if (!F->has_phase)                    { s_ff1st.nophase++; return F; }   /* no sure move: a cut */
+-    if (P->cls[0] != 1)                   { s_ff1st.notmap++;  return F; }
+-    if (P->w != F->w || P->h != F->h || P->scale != F->scale || P->scale != s_hr_scale) { s_ff1st.size++; return F; }
++    int why = 0;
++    if (!P || P == F)                     why = 1;
++    else if (P->id + 1 != F->id)          why = 2;
++    else if (P->overflow || F->overflow)  why = 3;
++    else if (!F->has_phase)               why = 4;   /* no sure move: a cut */
++    else if (P->cls[0] != 1)              why = 5;
++    else if (P->w != F->w || P->h != F->h || P->scale != F->scale || P->scale != s_hr_scale) why = 6;
++    else if (F->px < -16 || F->px > 16 || F->py < -16 || F->py > 16) why = 4;
++    const int ppl = ff1_people_on();
++    if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1) ? P : NULL, F->px, F->py);
++    switch (why) {
++    case 1: s_ff1st.nopair++;  return F;
++    case 2: s_ff1st.gap++;     return F;
++    case 3: s_ff1st.ovf++;     return F;
++    case 4: s_ff1st.nophase++; return F;
++    case 5: s_ff1st.notmap++;  return F;
++    case 6: s_ff1st.size++;    return F;
++    default: break;
++    }
+     *dx = F->px;
+     *dy = F->py;
+-    if (*dx < -16 || *dx > 16 || *dy < -16 || *dy > 16) { s_ff1st.nophase++; return F; }
+-    if (!*dx && !*dy)                     { s_ff1st.zero++;    return F; }
++    if (!*dx && !*dy && !(ppl && P->people_move)) { s_ff1st.zero++; return F; }
++    if (!*dx && !*dy) s_ff1ps.still_pairs++;
+     s_ff1st.pairs++;
+     *pair_prev = P;
+     return F;
+@@ -10338,7 +10537,8 @@
+         ff1_cur = ff1_on_present(disp_x, disp_y, w, h, &ff1_prev, &ff1_dx, &ff1_dy);
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+-                if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f)) break;
++                if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f,
++                                 (float)k / 4.0f, ff1_people_on())) break;
+                 p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+                 glDisable(GL_SCISSOR_TEST);
+                 glViewport(0, 0, ww, wh);
+@@ -10367,8 +10567,22 @@
+                     (unsigned long long)s_ff1st.gap, (unsigned long long)s_ff1st.ovf,
+                     (unsigned long long)s_ff1st.nophase, (unsigned long long)s_ff1st.notmap,
+                     (unsigned long long)s_ff1st.size);
++            if (s_ff1_ppl == 1)
++                fprintf(stdout, "psxrecomp: FF1 people: now %d people, %d tracked; frames gliding %llu, still-map "
++                        "pairs %llu, real frames composed %llu, resets %llu, rect overflow %llu, piece overflow %llu\n",
++                        s_ff1ps.last_people, s_ff1ps.last_tracks, (unsigned long long)s_ff1ps.lagged,
++                        (unsigned long long)s_ff1ps.still_pairs, (unsigned long long)s_ff1ps.real_comp,
++                        (unsigned long long)s_ff1ps.resets, (unsigned long long)s_ff1ps.spr_ovf,
++                        (unsigned long long)s_ff1ps.pc_ovf);
+         }
+     }
++    /* patch 0004: a frame whose people trail their real spot (gliding) is
++     * shown composed with that trail, so every 4th picture matches the
++     * in-betweens around it. */
++    int ff1_real_comp = 0;
++    if (ff1_cur && ff1_cur->state == 2 && ff1_cur->people_lag && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
++        ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry && ff1_people_on() &&
++        ff1_compose(ff1_cur, 0.f, 0.f, 0.f, 1)) { ff1_real_comp = 1; s_ff1ps.real_comp++; }
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);
+     glViewport(0, 0, ww, wh);
+@@ -10390,6 +10604,9 @@
+         if (ff1_show)
+             present_target_quad(ff1_show->tex[0], (float)w, (float)h, 0, 0, w, h, linear,
+                                 lx, ly, lw, lh, 1, 1, ff1_show->scale);
++        else if (ff1_real_comp)
++            present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                                lx, ly, lw, lh, 1, 1, ff1_cur->scale);
+         else
+         present_target_quad(src_tex, tw, th,
+                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);

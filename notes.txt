@@ -342,3 +342,25 @@ defaults (game.toml/settings) instead of env vars; 4x internal scale assumed for
   Switch Off -> plugin not run -> stock presentation.
 - mods/preloaded/packages/psx.integration.playable-replays/1.0.0: title override of the builtin (same id+version,
   allowed by MOD_PACKAGES.md), only default_enabled = false + description. Still a switch on the Mods page.
+
+## Step 5.4 measure (user 05:40-06:00, build-dev, gpudump-20261127-054004 / -055956 / -060022, Cornelia town)
+People = GP0 2Ch textured quads (8x8 and 16x8 pieces) in the fixed runs between map layers: party 4A38 (6 pieces,
+split over 2 layers: feet before the roof layer, head after), each townsperson 5 pieces with its own CLUT
+(3BD1, 3BD3, 3B93, 3B52). Townspeople walk EXACTLY 1 px every 6 game steps (10 hops/s); the party 1 px/step.
+While walking, people (drawn unshifted in in-betweens) lag the gliding map by up to 3/4 px = slight wobble.
+
+## Step 5.4 (Nov 27 ~06:10, Claude): patches/0004-ff1-smooth-people.patch + Mods switch "Smooth People"
+gpu.c: every 2Ch-2Fh in a fixed run -> gr_ff1_layer_mark(3 PIECE, x0|y0<<16, x1|y1<<16, CLUT) in draw-area px.
+GL: pieces kept per frame with their layer; at present: group (same CLUT, touching within 1 px) = person; track
+in WORLD px (screen - sum of map moves M) by CLUT + nearest (<= 3 px); shown d follows real w at 1/period px per
+step, period = steps between the last two hops (<= 8, else kept; new track 1); lag capped 1 px, jump > 2 px snaps.
+Checked on gpudump-055956: 3BD1 glides 181.83, .67, .50 ... exactly 1/6 px per step; party per=1 = exact.
+Compose: FF1_COMP_FS fixed layers now draw each (person, layer) rect sampled at uv - shift, shift = (d - w) +
+k/4 * ((d_next - d) + map move); the person's old rect is left out of the unshifted rest of the run. In-betweens now
+also run when the map is still but people move (still-map pairs); a real frame whose people trail (d != w) is
+shown composed (k = 0) so all 4 pictures agree. Cut / not map-first / piece overflow -> tracks reset.
+Env PSX_FF1_PEOPLE=1 (plugin ff1.smooth-people, default On, src/ff1_easy_on_the_eyes.c). Log every 600 presents:
+'FF1 people: now N people, T tracked; frames gliding, still-map pairs, real frames composed, resets, overflows'.
+Syntax-checked gpu.c + gpu_gl_renderer.c with -Wall (SDL3 headers in .cache/sdl3-headers-syntaxcheck.tgz,
+gitignored); GLSL not compiled here. Limit: 4x internal = quarter-pixel steps, so a 1/24 px-per-picture glide
+moves one internal pixel about every 6 pictures.
