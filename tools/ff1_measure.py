@@ -457,6 +457,391 @@ def work_report(args, say):
         say(f"  game step start-to-start ms: median {pct(siv, .5):.2f}  p1 {pct(siv, .01):.2f}  p99 {pct(siv, .99):.2f}")
 
 
+def _s11(v):
+    v &= 0x7FF
+    return v - 0x800 if v & 0x400 else v
+
+
+def gp0_decode(op, w):
+    """Kind, vertex list [(x,y)], tpage, clut for one GP0 command (first <=12 words)."""
+    xy = lambda word: (_s11(word), _s11(word >> 16))
+    tp = clut = None
+    if 0x20 <= op <= 0x3F:
+        tex, quad, gour = op & 4, op & 8, op & 0x10
+        nv = 4 if quad else 3
+        stride = 1 + (1 if tex else 0) + (1 if gour else 0)
+        verts, i = [], 1
+        for k in range(nv):
+            if gour and k > 0:
+                i += 1          # colour word before vertices 2..n
+            if i < len(w):
+                verts.append(xy(w[i]))
+            if tex and i + 1 < len(w):
+                if k == 0: clut = w[i + 1] >> 16
+                if k == 1: tp = (w[i + 1] >> 16) & 0xFFFF
+            i += 1 + (1 if tex else 0)
+        return ("poly" + ("T" if tex else "") + ("4" if quad else "3"), verts, tp, clut)
+    if 0x60 <= op <= 0x7F:
+        tex = op & 4
+        size = (op >> 3) & 3
+        x, y = xy(w[1]) if len(w) > 1 else (0, 0)
+        if tex and len(w) > 2:
+            clut = w[2] >> 16
+        if size == 0:
+            wi = 3 if tex else 2
+            sw, sh = (w[wi] & 0xFFFF, w[wi] >> 16) if len(w) > wi else (0, 0)
+        else:
+            sw = sh = {1: 1, 2: 8, 3: 16}[size]
+        return ("rect" + ("T" if tex else ""), [(x, y), (x + sw, y + sh)], None, clut)
+    if 0x40 <= op <= 0x5F:
+        return ("line", [xy(w[1])] if len(w) > 1 else [], None, None)
+    if op == 0x02:
+        return ("fill", [xy(w[1]), (_s11(w[1]) + (w[2] & 0xFFFF), _s11(w[1] >> 16) + (w[2] >> 16))] if len(w) > 2 else [], None, None)
+    if op == 0xE1: return ("E1 texpage %04X" % (w[0] & 0x3FFF), [], None, None)
+    if op == 0xE2: return ("E2 texwin", [], None, None)
+    if op == 0xE3: return ("E3 areaTL %d,%d" % (w[0] & 0x3FF, (w[0] >> 10) & 0x3FF), [], None, None)
+    if op == 0xE4: return ("E4 areaBR %d,%d" % (w[0] & 0x3FF, (w[0] >> 10) & 0x3FF), [], None, None)
+    if op == 0xE5: return ("E5 offset %d,%d" % (_s11(w[0]), _s11(w[0] >> 11)), [], None, None)
+    if op == 0xE6: return ("E6 mask", [], None, None)
+    if op in (0x80, 0xA0, 0xC0): return ({0x80: "copy", 0xA0: "upload", 0xC0: "readback"}[op], [], None, None)
+    return ("op%02X" % op, [], None, None)
+
+
+def gpudump(args):
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    print(f"Walk on the world map now (hold one direction). Capturing in {args.delay} s...")
+    time.sleep(args.delay)
+    first = newest_frame(d) - args.frames - 2
+    frames = list(range(first, first + args.frames))
+    os.makedirs(args.out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    pads_ = pads(d, frames[0], frames[-1])
+    dumps = {}
+    for f in frames:
+        dumps[f] = d.cmd("gpu_frame_dump", frame=f, count=65536)["entries"]
+        png = os.path.abspath(os.path.join(args.out_dir, f"gpudump-{stamp}-f{f}.png"))
+        try:
+            d.cmd("display_ring_get", frame=f, path=png)
+        except RuntimeError as e:
+            print(f"  (no picture for frame {f}: {e})")
+    try:
+        cam = {f: bytes.fromhex(d.cmd("read_ram", addr=f"0x{CAM_X:08X}", len=8)["hex"]) for f in frames[-1:]}
+    except Exception:  # noqa: BLE001
+        cam = {}
+    with open(os.path.join(args.out_dir, f"gpudump-{stamp}.json"), "w") as fh:
+        json.dump({"frames": frames, "pads": {str(k): v for k, v in pads_.items()}, "dumps": dumps}, fh)
+
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    def groups(entries):
+        out = []
+        for e in entries:
+            op = int(e["op"], 16)
+            w = [int(x, 16) for x in e["w"]]
+            kind, verts, tp, clut = gp0_decode(op, w)
+            if op == 0 or op == 0xE1:      # bookkeeping between every tile: do not split groups
+                continue
+            key = (e["func"], e["ra"], kind.split(" ")[0] if kind.startswith("E") else kind)
+            if out and out[-1]["key"] == key:
+                g = out[-1]
+            else:
+                g = {"key": key, "n": 0, "verts": [], "tp": set(), "clut": set(), "first": None, "labels": set()}
+                out.append(g)
+            g["n"] += 1
+            if kind.startswith("E"):
+                g["labels"].add(kind)
+            if verts:
+                g["verts"] += verts
+                if g["first"] is None:
+                    g["first"] = verts[0]
+            if tp is not None: g["tp"].add(tp)
+            if clut is not None: g["clut"].add(clut)
+        return out
+    G = {f: groups(dumps[f]) for f in frames}
+    for f in frames:
+        p = padmap_dirs(pads_.get(f))
+        say(f"\n=== frame {f}  pad {p}  commands {len(dumps[f])}  groups {len(G[f])}")
+        prev = G.get(f - 1)
+        for i, g in enumerate(G[f]):
+            func, ra, kind = g["key"]
+            bb = ""
+            if g["verts"]:
+                xs = [v[0] for v in g["verts"]]; ys = [v[1] for v in g["verts"]]
+                bb = f"x {min(xs)}..{max(xs)} y {min(ys)}..{max(ys)}"
+            mv = ""
+            if prev and i < len(prev) and prev[i]["key"] == g["key"] and prev[i]["first"] and g["first"]:
+                mv = f"moved {g['first'][0] - prev[i]['first'][0]:+d},{g['first'][1] - prev[i]['first'][1]:+d}"
+            extra = " ".join(sorted(g["labels"]))[:60]
+            tps = ",".join(f"{v:04X}" for v in sorted(g["tp"]))[:30]
+            say(f"  {i:3d} {kind:7s} x{g['n']:<4d} func {func} ra {ra}  {bb:28s} {mv:14s} tp {tps} {extra}")
+    with open(os.path.join(args.out_dir, f"gpudump-{stamp}.txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"\nSaved {args.out_dir}/gpudump-{stamp}.txt/.json and one PNG per frame")
+
+
+def padmap_dirs(p):
+    if p is None:
+        return "?"
+    return "".join(n for b, n in NAMES.items() if pressed(p, True) & b) or "-"
+
+
+def uploads(args):
+    """Picture uploads per frame: DMA channel 2 (GPU) register writes + GP0 A0 (CPU->VRAM) headers."""
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    print(f"Walk on the world map now (hold one direction). Capturing in {args.delay} s...")
+    time.sleep(args.delay)
+    hi = newest_frame(d) - 1
+    lo = hi - args.frames + 1
+    regs = {0x1F8010A0: "D2_MADR", 0x1F8010A4: "D2_BCR", 0x1F8010A8: "D2_CHCR", 0x1F801810: "GP0"}
+    ev = []
+    for a, name in regs.items():
+        r = d.cmd("mmio_dump", addr=f"0x{a:08X}", frame_lo=lo, frame_hi=hi, count=200000)
+        for e in r["entries"]:
+            ev.append((int(e["seq"]), name, int(e["val"], 16), int(e["frame"]), e["func"], e["pc"], e["ra"]))
+    ev.sort()
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    say(f"frames {lo}..{hi}: {len(ev)} register writes (DMA2 + GP0 port)")
+    madr = bcr = None
+    gp0_tail = []
+    for seq, name, val, fr, func, pc, ra in ev:
+        if name == "D2_MADR": madr = val
+        elif name == "D2_BCR": bcr = val
+        elif name == "D2_CHCR":
+            if val & 0x01000000:
+                mode = (val >> 9) & 3
+                words = (bcr & 0xFFFF) * (bcr >> 16) if mode == 1 and bcr is not None else None
+                say(f"  f{fr} DMA2 start mode {['burst','block','linked-list','?'][mode]} dir {'to GPU' if val & 1 else 'from GPU'}"
+                    f" MADR {madr:#010x} BCR {bcr if bcr is None else hex(bcr)} words {words}  pc {pc} ra {ra}")
+        elif name == "GP0":
+            gp0_tail.append(val)
+            gp0_tail = gp0_tail[-3:]
+            if len(gp0_tail) == 3 and gp0_tail[0] >> 24 == 0xA0:
+                x, y = gp0_tail[1] & 0x3FF, (gp0_tail[1] >> 16) & 0x1FF
+                w, h = gp0_tail[2] & 0xFFFF, gp0_tail[2] >> 16
+                say(f"  f{fr} GP0 A0 upload to VRAM x {x} y {y} size {w}x{h}  pc {pc} ra {ra}")
+                gp0_tail = []
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = time.strftime("uploads-%Y%m%d-%H%M%S")
+    with open(os.path.join(args.out_dir, name + ".txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"\nSaved {args.out_dir}/{name}.txt")
+
+
+def _png_write(path, w, h, rgb):
+    import zlib, struct as st
+    raw = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    def chunk(tag, data):
+        c = st.pack(">I", len(data)) + tag + data
+        return c + st.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def vram(args):
+    """Whole VRAM (CPU copy and GL copy) as PNGs + GPU state + first A0 uploads + the shown picture."""
+    d = Debug(args.port)
+    os.makedirs(args.out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    say("gpu_state: " + json.dumps(d.cmd("gpu_state")))
+    try:
+        say("display_timing: " + json.dumps(d.cmd("display_timing"))[:400])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        a0 = d.cmd("a0_history")
+        say("a0_history: " + json.dumps(a0)[:6000])
+    except Exception as e:  # noqa: BLE001
+        say(f"a0_history failed: {e}")
+    for src in ("vram_peek", "gl_fbo_peek"):
+        rgb = bytearray(1024 * 512 * 3)
+        ok = True
+        for ty in range(0, 512, 128):
+            for tx in range(0, 1024, 128):
+                try:
+                    r = d.cmd(src, x=tx, y=ty, w=128, h=128)
+                except Exception as e:  # noqa: BLE001
+                    say(f"{src} failed: {e}"); ok = False; break
+                hx = r["hex"]
+                for i in range(128 * 128):
+                    v = int(hx[i * 4:i * 4 + 4], 16)
+                    x, y = tx + i % 128, ty + i // 128
+                    o = (y * 1024 + x) * 3
+                    rgb[o] = (v & 31) << 3; rgb[o + 1] = ((v >> 5) & 31) << 3; rgb[o + 2] = ((v >> 10) & 31) << 3
+            if not ok:
+                break
+        if ok:
+            path = os.path.join(args.out_dir, f"vram-{stamp}-{src}.png")
+            _png_write(path, 1024, 512, bytes(rgb))
+            say(f"wrote {path}")
+    try:
+        st_ = d.cmd("present_image_ring_stats")
+        say("present_image_ring_stats: " + json.dumps(st_)[:300])
+        seq = st_.get("newest_sequence")
+        if seq is not None:
+            path = os.path.abspath(os.path.join(args.out_dir, f"vram-{stamp}-shown.png"))
+            say("present_image_ring_get: " + json.dumps(d.cmd("present_image_ring_get", sequence=seq, path=path)))
+    except Exception as e:  # noqa: BLE001
+        say(f"present image failed: {e}")
+    with open(os.path.join(args.out_dir, f"vram-{stamp}.txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"Saved {args.out_dir}/vram-{stamp}.*")
+
+
+def writers(args):
+    """Which game functions write the strip buffers the picture is uploaded from."""
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    bufs = [int(x, 16) for x in args.buffers.split(",")]
+    size = args.size
+    d.cmd("wtrace_clear")
+    d.cmd("wtrace_range", lo=f"0x{bufs[0] & 0x1FFFFFFF:08X}", hi=f"0x{(bufs[0] + size) & 0x1FFFFFFF:08X}")
+    for b in bufs[1:]:
+        d.cmd("wtrace_add", lo=f"0x{b & 0x1FFFFFFF:08X}", hi=f"0x{(b + size) & 0x1FFFFFFF:08X}")
+    print(f"Tracing writes to {', '.join(hex(b) for b in bufs)} (+{size:#x}). Stand still on the world map...")
+    time.sleep(args.wait)
+    fr = newest_frame(d) - 2
+    by = Counter()
+    addrs = {}
+    rows = Counter()
+    total = 0
+    full = 0
+    slices = args.slices
+    for b in bufs:
+        for k in range(slices):
+            lo = (b + size * k // slices) & 0x1FFFFFFF
+            hi = (b + size * (k + 1) // slices) & 0x1FFFFFFF
+            r = d.cmd("wtrace_dump", addr_lo=f"0x{lo:08X}", addr_hi=f"0x{hi:08X}", frame_lo=fr, frame_hi=fr, count=2048)
+            es = r["entries"]
+            if len(es) >= 2048:
+                full += 1
+            for e in es:
+                key = (e["pc"], e["ra"], e["func"], int(e["w"]))
+                by[key] += 1
+                addrs.setdefault(key, set()).add(int(e["addr"], 16))
+                total += 1
+    d.cmd("wtrace_range", lo="0x0", hi="0x0")
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    say(f"frame {fr}: {total} writes to the strip buffers ({full} slices hit the 2048 cap: counts are lower bounds)")
+    say("writer pc / ra / func / width : writes, distinct addresses")
+    for key, n in by.most_common(40):
+        say(f"  pc {key[0]} ra {key[1]} func {key[2]} w{key[3]} : {n} writes, {len(addrs[key])} addresses")
+    if not total:
+        say("No writes: the game uses other buffers during play (the a0_history ones were from boot).")
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = time.strftime("writers-%Y%m%d-%H%M%S")
+    with open(os.path.join(args.out_dir, name + ".txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"Saved {args.out_dir}/{name}.txt")
+
+
+def findbuf(args):
+    """Find where in RAM the shown picture's pixels live (strip or full-frame buffers), and the busiest functions."""
+    d = Debug(args.port)
+    gs = d.cmd("gpu_state")
+    dx, dy = gs["display_x"], gs["display_y"]
+    da = gs.get("draw_area", [0, 0, 255, 239])
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    say(f"display at VRAM {dx},{dy}; draw area {da}")
+    ram = bytes.fromhex(d.cmd("read_ram", addr=f"0x{RAM_BASE:08X}", len=RAM_LEN)["hex"])
+    for name, (bx, by) in (("display buffer", (dx, dy)), ("draw buffer", (da[0], da[1]))):
+        say(f"\n{name} at VRAM {bx},{by}:")
+        for x0 in range(0, 256, 24):
+            row = []
+            for y in (100, 101):
+                r = d.cmd("gl_fbo_peek", x=bx + x0, y=by + y, w=24, h=1)
+                row.append(bytes.fromhex("".join(r["hex"][i + 2:i + 4] + r["hex"][i:i + 2] for i in range(0, len(r["hex"]), 4))))
+            hits = []
+            pos = ram.find(row[0])
+            while pos >= 0 and len(hits) < 6:
+                nxt = [s for s in (48, 512, 256 * 2, 24 * 2) if ram[pos + s:pos + s + 48] == row[1]]
+                hits.append(f"0x{RAM_BASE + pos:08X}" + (f"(next row +{nxt[0]})" if nxt else ""))
+                pos = ram.find(row[0], pos + 1)
+            uniform = len(set(row[0][i:i + 2] for i in range(0, 48, 2))) <= 2
+            say(f"  x {x0:3d}: {'(uniform colour, ambiguous) ' if uniform else ''}{', '.join(hits) if hits else 'not found'}")
+    hi = newest_frame(d)
+    try:
+        g = d.cmd("gcp_ring", frame_lo=hi - 120, frame_hi=hi, key="fn", top=args.top)
+        say("\nbusiest guest functions (last 120 frames): " + json.dumps(g)[:4000])
+    except Exception as e:  # noqa: BLE001
+        say(f"gcp_ring failed: {e}")
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = time.strftime("findbuf-%Y%m%d-%H%M%S")
+    with open(os.path.join(args.out_dir, name + ".txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"Saved {args.out_dir}/{name}.txt")
+
+
+def ramdump(args):
+    """Save main RAM (2 MB) to a git-ignored build folder for offline code reading. Contains game code: never publish."""
+    d = Debug(args.port)
+    ram = bytes.fromhex(d.cmd("read_ram", addr=f"0x{RAM_BASE:08X}", len=RAM_LEN)["hex"])
+    gs = d.cmd("gpu_state")
+    os.makedirs(args.out_dir, exist_ok=True)
+    path = os.path.join(args.out_dir, time.strftime("ram-%Y%m%d-%H%M%S.bin"))
+    with open(path, "wb") as fh:
+        fh.write(ram)
+    print(f"Saved {path} ({len(ram)} bytes; display {gs['display_x']},{gs['display_y']}). Git-ignored; never publish.")
+
+
+def gpusummary(args):
+    """Per-frame GP0 summary over many frames: command kinds, uploads (A0) and VRAM copies (80)."""
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    print(f"Walk on the world map now (hold one direction). Capturing in {args.delay} s...")
+    time.sleep(args.delay)
+    hi = newest_frame(d) - 2
+    frames = list(range(hi - args.frames + 1, hi + 1))
+    pads_ = pads(d, frames[0], frames[-1])
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    allkinds = Counter()
+    uploads = Counter()
+    copies = Counter()
+    for f in frames:
+        es = d.cmd("gpu_frame_dump", frame=f, count=65536)["entries"]
+        kinds = Counter()
+        up = []
+        cp = []
+        for e in es:
+            op = int(e["op"], 16)
+            w = [int(x, 16) for x in e["w"]]
+            if op == 0xA0 and len(w) >= 3:
+                up.append(f"{w[1] & 0x3FF},{(w[1] >> 16) & 0x1FF} {w[2] & 0xFFFF}x{w[2] >> 16}")
+                uploads[(w[2] & 0xFFFF, w[2] >> 16)] += 1
+            elif op == 0x80 and len(w) >= 4:
+                cp.append(f"{w[1] & 0x3FF},{(w[1] >> 16) & 0x1FF}->{w[2] & 0x3FF},{(w[2] >> 16) & 0x1FF} {w[3] & 0xFFFF}x{w[3] >> 16}")
+                copies[(w[3] & 0xFFFF, w[3] >> 16)] += 1
+            k = gp0_decode(op, w)[0].split(" ")[0]
+            kinds[k] += 1
+            allkinds[k] += 1
+        say(f"f{f} pad {padmap_dirs(pads_.get(f))} cmds {len(es)}: " + ", ".join(f"{k}:{v}" for k, v in kinds.most_common(8))
+            + (f" | uploads {len(up)}: {'; '.join(up[:4])}" if up else "") + (f" | copies {len(cp)}: {'; '.join(cp[:4])}" if cp else ""))
+    say("\nall frames: " + ", ".join(f"{k}:{v}" for k, v in allkinds.most_common(20)))
+    say("upload sizes (w x h : count): " + ", ".join(f"{a}x{b}:{c}" for (a, b), c in uploads.most_common(10)))
+    say("copy sizes (w x h : count): " + ", ".join(f"{a}x{b}:{c}" for (a, b), c in copies.most_common(10)))
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = time.strftime("gpusummary-%Y%m%d-%H%M%S")
+    with open(os.path.join(args.out_dir, name + ".txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"Saved {args.out_dir}/{name}.txt")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=4370)
@@ -475,8 +860,33 @@ def main():
     p.add_argument("present")
     p.add_argument("--work", default="")
     p.add_argument("--skip", type=int, default=240, help="pictures to skip at start (boot)")
+    p = sub.add_parser("gpudump")
+    p.add_argument("--frames", type=int, default=4)
+    p.add_argument("--delay", type=int, default=5)
+    p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("uploads")
+    p.add_argument("--frames", type=int, default=4)
+    p.add_argument("--delay", type=int, default=5)
+    p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("vram")
+    p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("writers")
+    p.add_argument("--buffers", default="0x801BC000,0x801F4400")
+    p.add_argument("--size", type=lambda s: int(s, 0), default=24 * 240 * 2)
+    p.add_argument("--slices", type=int, default=48)
+    p.add_argument("--wait", type=float, default=1.0)
+    p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("findbuf")
+    p.add_argument("--top", type=int, default=25)
+    p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("ramdump")
+    p.add_argument("--out-dir", default="build-dev")
+    p = sub.add_parser("gpusummary")
+    p.add_argument("--frames", type=int, default=60)
+    p.add_argument("--delay", type=int, default=5)
+    p.add_argument("--out-dir", default="measurements")
     a = ap.parse_args()
-    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog}[a.cmd](a)
+    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary}[a.cmd](a)
 
 
 if __name__ == "__main__":

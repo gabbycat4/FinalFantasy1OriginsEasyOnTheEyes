@@ -200,3 +200,145 @@ long holds = still screens/loads. Dropped 94. New picture after its due refresh 
 Emu-thread work per step still median 8.5 ms, p95 15.8, 281 steps > 16.7 ms (start-to-start p1 6.0, p99 31.1):
 the clock's 1.5-period delay absorbs it. What fills 8.5 ms is unknown (render-thread sync points? interpreter?)
 -> profile later (perf), before in-betweens add work.
+User (03:33): no delay noticed; a minor sound stutter once in a battle (check against work spikes, max 170 ms).
+
+## Step 5.2a (Nov 27 03:36, build-dev, measurements/gpudump-20261127-033645.*): FF1 DRAWS ALMOST NOTHING ON THE GPU
+Per frame only 20 GP0 commands (all from pc 0x80024CA0, ra 0x80024E04): draw env x2 (area 0,0-255,239 / 0,240-
+255,479 alternating = double buffer, offset 0,0 / 0,240), FILL 256x240 black, E1 texpage 0x220, 0x62 = semi-
+transparent (mode 1 additive) mono rect 256x240 colour FFFFFF/EEEEEE alternating(?), one VRAM copy 2x1, 4 NOPs.
+No tiles, no sprites: the picture (256x240) is built by the CPU (WSC-remake software renderer) and uploaded
+(not a GP0 draw). Display ring PNG = all white (CPU VRAM copy; not trustworthy under GL). Every GP0 command goes
+through gp0_execute_command -> gp0_ring_record, so the list is complete. => In-betweens cannot reorder GPU
+commands; they must come from the game's software layers (find RAM framebuffer + compositor) or our own
+renderer. Next: tools/ff1_measure.py uploads (DMA2 + GP0 A0 per frame via mmio_dump).
+Step 5.2b (03:41, measurements/uploads-20261127-034118.txt): per frame only 3 DMA2 linked-list starts (draw env
+0x800C203C x2, OT 0x801392CC/0x801394CC alternating), NO block DMA, NO GP0 A0 port writes. All list words go
+through gpu_write_gp0 -> recorded. So the 20 commands are all; they cannot make the picture (fill black + full-
+screen additive white). Picture source still unknown -> tools/ff1_measure.py vram (CPU + GL VRAM PNGs, gpu_state,
+a0_history, shown picture).
+
+## Step 5.2b result (03:45, measurements/vram-20261127-034503-*): THE CPU DRAWS THE PICTURE
+VRAM: two 256x240 screen buffers at (0,0) and (0,240) hold the finished world-map picture (party included); the
+rest = tile/sprite sheets (raw indexed). gpu_state: display 0,0 256x240 15-bit; draw area 0,240-255,479.
+a0_history (first 128 uploads, frame 109): 24x240 strips to x 0,24,48,... from RAM 0x801BC000 / 0x801F4400
+alternating (11 strips per frame), ra 0x80024770 (s1 = RECT 0x8007D538). So FF1 composes like the WSC: CPU draws
+map tiles + sprites into a 24-px strip buffer, uploads it (A0), next strip into the other buffer. Explains ~8.5 ms
+per step. (These uploads were invisible to gp0 ring / mmio DMA2 filters.) Plan: find the tile writer vs the sprite
+writer (tools/ff1_measure.py writers = wtrace on the strip buffers) -> map layer and sprite layer separately.
+Step 5.2c (03:49, writers-20261127-034839): wtrace on 0x801BC000/0x801F4400 (+0x2D00) frame 1175: 0 writes.
+Either other buffers in play or wtrace blind to native stores. Next: findbuf (search RAM for VRAM rows; gcp_ring
+top functions).
+Step 5.2d (03:52, findbuf-20261127-035149): VRAM rows not found in RAM (strips overwritten after upload?).
+gcp_ring top fn 0x8001CC30 53% = 3-instr stub 'li t2,0xB0; jr t2; li t1,0x17' = BIOS B(17h) ReturnFromException
+(interrupt return / waiting), 0x80022B38 16%, 0x80025B60 13%, 0x80025C30 4%. tools/mipsdis.py written (PS-X EXE
+or raw RAM image). 0x80024744 = libgpu LoadImage(RECT*, data); NO jal to it in START.UP -> called from the MAP
+overlay. Overlay captures are partial pages -> use a full RAM image: ff1_measure.py ramdump -> build-dev/ram-*.bin
+(git-ignored, contains game code, never publish).
+Step 5.2e (03:55, build-dev/ram-20261127-035403.bin): no jal/pointer-build of LoadImage; 0x80024744 appears in a
+96-byte-stride table at 0x800C07D8..0x800C1F78 (61 libgpu queue entries: LoadImage 256x1 CLUT uploads).
+0x80022B38 = libgpu VSync wait loop (timeout printf), so gcp 16% = waiting; 0x80025B60 likely DrawSync. Profile
+= mostly waiting. CORRECTION: gpu_state gp0_fill = 442 in ~1371 frames, so the 4 gpudump frames (each with a fill)
+were NOT typical. Next: gpusummary over 60 walking frames (kinds, A0 uploads, 80 copies per frame).
+
+## Step 5.2f (03:57, gpusummary-*): CORRECTION - THE WORLD MAP IS GPU-DRAWN. 60 walking frames, each identical in
+shape: 2786 GP0 cmds = rectT 918 (tiles), E1 924 + NOP 922 (bookkeeping per tile), polyT4 5, rect 4, env x2, fill
+1, copy 2x1 + copy 128x32 from (384, 480/256/352...) to (256,256) = animated tiles. No A0 uploads. The earlier
+20-command frames were a fade/transition. Original plan (sort GP0 by layer) is back on.
+
+## Step 5.2g (04:01, measurements/gpudump-20261127-040059.*): WORLD-MAP FRAME ANATOMY (walking right)
+Order per frame (all issued by DrawOTag, func 0, ra 0x80024E04 -> classify by primitive/OT rank, not function):
+  env x2, FILL 256x240 (draw buffer), 918 x GP0 0x7C (16x16 textured rect, opaque), CLUT 0x7FF0, tpages
+  0x294/0x298/0x29A, TWO LAYERS of 459 tiles: OT rank 8 and 28, both x -76..340 y -16..240 (map drawn beyond the
+  screen; x%16 = camera phase); EVERY tile moved exactly -1,0 per frame. Then party = 5 x GP0 0x2C (textured quad)
+  OT 47, tpage 0x1E, x 120..136 y 100..124 (16x24 from 8x8 pieces), unmoved. Then 4 x GP0 0x60 black rects OT 127:
+  8-px borders on all four sides (hide the map edges). Copies: 2x1 no-op + 128x32 animated tiles to (256,256).
+PLAN 5.2: (A) at the first non-map primitive of a frame, snapshot the draw buffer (4x internal) = map layer;
+full frame at end; mask = full != map (party + borders). Self-check: composite at offset 0 == real frame.
+(B) in-betweens one step behind: map(N) shifted by p*(cam(N+1)-cam(N)), p = .25/.5/.75 (= 1/2/3 internal px at 4x),
+party/borders unshifted; jumps > 8 px = cuts; submit 4 slots per game frame with nominal times (+k*period/4) to the
+display-clock present thread (more slots: PT_MAX_SLOTS 4 -> 12); delay +1 period. (C) towns/dungeons/battles.
+
+## Step 5.2-A (Nov 27 ~04:20, Claude): patches/0003-ff1-map-layer-snapshots.patch
+gpu.c gp0_execute_command -> ff1l_note_cmd (PSX_FF1_LAYERS=1): FILL = frame start; 0x7C = map tile; first other
+draw op (0x20-0x7F) after >= 64 tiles -> gr_ff1_layer_mark(draw area). Counts frames/snapshots/tiles per frame/
+late tiles (0x7C after the mark)/frames without mark; stdout every 300 frames. New backend op ff1_layer_mark
+(gpu_render.h appended member, gpu_render.c facade, GL_BACKEND + GL_RT_BACKEND, RTH_FF1_LAYER record/replay).
+glb_ff1_layer_mark: flush batches, blit hr rect (x*S..) -> one of 2 RGBA8 slot textures (keyed by rect); saves/
+restores READ/DRAW fbo, scissor, texture binding. PSX_FF1_SHOW_MAP=1: present_vram_impl shows the slot of the
+displayed rect instead of the frame (eye check: party + border bars must vanish). Syntax-checked gpu.c,
+gpu_render.c, gpu_gl_renderer.c (SDL3 headers) - not compiled/linked here.
+
+## Step 5.2-A result (user 04:18, run15.log): SHOW_MAP view: party gone on the world map, town 'empty' (no party, no
+people) = sorting right. World map 918 tiles/frame, 0 late. TOWN: ~460 tiles before the people + ~310 AFTER them
+(a roof/top layer so people walk behind roofs) -> black squares on roofs in the map-only view. User: no need for
+eye-safety warnings (manages LED sensitivity well); likes describing what they see.
+
+## Step 5.2-B (Nov 27 ~04:45, Claude): patches/0003-ff1-layers-and-inbetweens.patch (replaces the A version)
+gpu.c: BEGIN on a FILL covering the whole draw area; MARK(ended class) at every map(0x7C)<->other change; PHASE
+= first tile's vertex (16-px grid offset). GL: 4 frame records x up to 6 layer snapshots (RGBA8 at s_hr_scale);
+last snapshot at present (class = opposite of the last MARK). Pair = previous shown frame, consecutive id, both
+with phase, first layer map, same size/scale; move = wrap16(phase diff) in (-8..7]; 0 = no in-betweens.
+FF1_COMP_FS stacks layers (map runs sampled at uv - shift, fixed runs unshifted, each run where it changed the
+picture vs the previous snapshot) into an off-screen RGBA8 texture, shown via present_target_quad + pres_record
++ gl_swap_with_osd with pt_set_next_phase(k,4) -> nominal = frame nominal + k/4 period. PT_MAX_SLOTS 8.
+Env: PSX_FF1_LAYERS=1, PSX_FF1_INBETWEEN=1, PSX_PRESENT_THREAD_SLOTS=8, PSX_DISPLAY_CLOCK_DELAY_PERIODS=2.
+Log every 600 presents: pairs, in-betweens, reasons (no move/no pair/gap/overflow/no phase/not map-first/size).
+Simulation (present core): 3 phases + frame per 16.68 ms -> 2375 pictures, each exactly 1 refresh, 0 late/dropped.
+Syntax-checked with -Wall (SDL3 headers), not built here.
+
+Step 5.2-B try 1 (user 04:28, run16.log, phone video FinalFantasy1Walkingfunny.mp4 in Cornelia castle): 'walking
+really funny, everything backwards'. Log: 1536 in-betweens, 236.6 pictures/s, 0.4% late -> timing fine. Cause: the
+composite pass rendered INTO a texture with u_uv_rect (0,0,1,1): FBO rows are bottom-up, snapshots top-down -> the
+3 in-betweens were VERTICALLY FLIPPED, every 4th picture upright. Fix: u_uv_rect (0,1,1,0) in ff1_compose.
+Try 2 (user 04:31, run17.log, present-6): 'audio cutting out, very stuttery and slow'. Presents fine (239.7/s, 2
+late) but only ~600 game frames in ~21 s (should be ~1250): the GAME slowed. Cause: 4 pictures per step x 2-period
+delay = ~8 queued + shown + composing > 8 slots -> pt_submit blocks the render thread -> emu thread (2 frames in
+flight) waits. Fix: PT_MAX_SLOTS 16, run with PSX_PRESENT_THREAD_SLOTS=12; log 'present slots: N, queue high,
+producer waits' every 600 presents.
+
+Try 3 (user 04:38, 12 slots, run18): town 'perfect', world map some stutter/slowdown. Log: queue high 11/12,
+producer waits 527 (1.6 s) growing with in-betweens. -> 16 slots (no rebuild).
+Try 4 (user 04:44, 16 slots, run19): world map better, town incredible; 'camera issue at the Inn' (sleep: camera
+moved too fast). Cause: movement = wrap16(grid offset) aliases jumps (19 -> 3, 12 -> -4) -> wrong glide for a step.
+Fix: gpu.c votes the move: each tile of the frame's first map run (key = GP0 word 2 (CLUT|UV) ^ texpage*golden)
+votes for every position difference to same-key tiles of the previous frame (+-32, chained by key hash); sure =
+best >= 70% of min(tile counts); sends MOVE(dx,dy,sure). GL uses it directly; not sure or |d| > 16 = cut.
+Check on gpudump-20261127-040059: 918/918 tiles = 100% for (-1,0) each pair (runner-up 242); the extracted C code
+gives cut, -1,0 sure x3.
+
+Try 5 (user 04:51, run20, present-9/work-9): producer waits 0 (16 slots); a few stutters on the world map and in the
+Inn, none in town. Game steps > 20 ms happen ~EXACTLY EVERY SECOND (1.0, 2.0, ... 60.1 s); drop events cluster
+just after whole seconds. Cause: builtin 'Playable Replays' recording (default on) runs replay_session_checkpoint
+every REPLAY_DIGEST_INTERVAL = 60 frames: SHA-256 over 2 MB RAM + byte-wise FNV over 2 MB = 20-39 ms on the emu
+thread. Fix (no code): build-release/mods/state.toml disables feature psx.integration.playable-replays /
+playable-replays (Mods page > Diagnostics can re-enable). For the AppImage: default it off.
+
+Try 6 (user 05:00, replay recording off, run21/present-10/work-10): town good, Inn good, world map still some
+stutter. Replay fix worked (steps > 20 ms: 9 in 165 s, p99 16.2 ms). Drops (410) all after 121 s, when swaps
+switched from non-blocking (0.1 ms, own grid) to BLOCKING (4.13 ms: window/fullscreen/direct scanout change):
+in-betweens every P/4 = 4.1708 ms vs refresh 4.1708 ms -> due times sit on a refresh edge, loop-start jitter puts
+2 in one refresh (drop) and 0 in the next (repeat). Fix (present_thread.c): due = nominal + delay + dc_adj;
+vs_next = last_swap + refresh (blocking) else now + refresh; pick due <= vs_next; phase lock adj += (vs_next -
+due - refresh/2)/16 (clamped +-period) keeps due times mid-refresh. Stress test (R = P/4 exactly, 0-300 us
+jitter, 5 offsets): with lock 0 drops all offsets; without lock drops at 2 of 5 offsets.
+
+## Step 5.2-B RESULT (user 05:10, run22, present-11/work-11, windowed + fullscreen): WORLD MAP SMOOTH
+User: 'seemed decent, could not see anything problematic'. 268.6 s, 239.7 pictures/s, 19 late (0.03%), dropped 38
+(was 410): 11 at the first switch to blocking swaps (16 s), the rest single drops at mode switches (40.8, 212,
+232.8, 236.4, 244.1 s); steady walking stretches (both swap modes): 0 drops. Producer waits 0 (queue high 11/16).
+Game steps (replay off): median 7.3 ms, p99 14.7, max 24.1, 37 over 16.7. In-betweens 7716, pairs 2572.
+Working settings: PSX_RENDER_THREAD=1 PSX_PRESENT_THREAD=1 PSX_PRESENT_THREAD_SLOTS=16 PSX_DISPLAY_CLOCK=1
+PSX_DISPLAY_CLOCK_DELAY_PERIODS=2 PSX_FF1_LAYERS=1 PSX_FF1_INBETWEEN=1; replay recording off in mods/state.toml.
+Open: townspeople/NPCs + party-at-map-edge still 60 Hz steps; battles/menus untouched; settings should become
+defaults (game.toml/settings) instead of env vars; 4x internal scale assumed for exact quarter-pixel steps.
+
+## Step 5.3: settings become a Mods-page switch (no env needed)
+- mods/preloaded/packages/ff1.easy-on-the-eyes/1.0.0/manifest.toml: feature "Smooth Motion (240 Hz)", group
+  "Easy on the Eyes", default_enabled = true, plugin ff1.smooth-motion.
+- src/ff1_easy_on_the_eyes.c (CMake EXTRAS_SOURCES, project code, no framework patch): activation plugin sets the
+  working settings with setenv(..., 0) -> anything typed before the command still wins (A/B tests). Activation
+  (main.cpp start_mod_session, ~22441) runs before main.cpp reads PSX_RENDER_THREAD/PRESENT_THREAD/SLOTS (~22818),
+  before pt_begin and before the lazy gpu.c/GL reads, and an offline session is one process, so this is enough.
+  Switch Off -> plugin not run -> stock presentation.
+- mods/preloaded/packages/psx.integration.playable-replays/1.0.0: title override of the builtin (same id+version,
+  allowed by MOD_PACKAGES.md), only default_enabled = false + description. Still a switch on the Mods page.

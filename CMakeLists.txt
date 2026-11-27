@@ -53,6 +53,8 @@ psxrecomp_add_game_runtime(psx-runtime
     GEN_MARKER "generated/START.UP_dispatch.c"
     GEN_FULL_GLOB "generated/START.UP_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/codegen_setup.c"
+    # Our own code: the "Easy on the Eyes" switches (Mods page).
+    EXTRAS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_easy_on_the_eyes.c"
 )
 
 # Stage runtime configs next to the exe for direct build/ launches. Only copy

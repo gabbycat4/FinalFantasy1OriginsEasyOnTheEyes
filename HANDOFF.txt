@@ -1,0 +1,52 @@
+FF1 ORIGINS RECOMP - HANDOFF NOTES (for a new chat)  2026-11-27
+================================================================
+Paste this file (or point the new chat at it) to continue. Full history: notes.txt (Steps 1-5.3).
+Plan: ~/Projects/FinalFantasyOriginsrecomp.txt (v2) and ~/Projects/WarriorsOfTheEternalSunRecomp/notes.txt.
+
+WHO / HOW WE WORK
+- User runs all builds and git. Shell is fish: no heredocs, comments start with #, every command block
+  starts with: cd ~/Projects/FF1OriginsRecomp
+- One step at a time, measure before changing. Explain PS1 terms plainly; say honestly when something is hard.
+- User is very sensitive to motion blur, flashing, shaking and uneven scrolling, and describes what they see;
+  explain the technical reason. No eye-safety warnings needed (user said so).
+- Every addition: an On/Off switch on the launcher Mods page with a comfortable default.
+- User works night shifts; limited data, so keep chats efficient.
+
+PROJECT
+- ~/Projects/FF1OriginsRecomp, framework in psxrecomp/ (submodule, our patches in patches/0001-0003).
+- Disc: ~/Projects/FF1Origins-disc/ (v1.0 release despite "v1.1" name). FF1 boots directly via game.toml
+  [game] exe = "disc/FF1/START.UP" (patch 0001).
+- Builds: build-release (play/AppImage):  cmake --build build-release
+          build-dev (debug server, measuring, -DPSX_DEBUG_TOOLS=ON)
+- Run:   ./build-release/FF1Origins_Recompiled 2>&1 | tee runNN.log
+- NEVER publish build-*/overlay_captures.json or RAM dumps (copyrighted game code).
+
+DONE
+- Step 1-4: FF1-only boot, measurements (tools/ff1_measure.py, tools/mipsdis.py).
+- Step 5: 240 Hz smooth scrolling on world map, towns, dungeons, Inn.
+  * patch 0002: display clock + present thread (16 slots, 2-period delay, phase lock), Wayland surfaceless EGL.
+  * patch 0003: FF1 layer snapshots + 3 in-between pictures per game step (tile-vote movement).
+  * Result: 239.7 pictures/s, drops only at window/fullscreen switches. User: "seemed decent".
+- Step 5.3 (committed): Mods page switch "Easy on the Eyes > Smooth Motion (240 Hz)", default On.
+  * mods/preloaded/packages/ff1.easy-on-the-eyes/1.0.0/manifest.toml
+  * src/ff1_easy_on_the_eyes.c (CMake EXTRAS_SOURCES): activation plugin setenv(...,0) the settings
+    (typed env vars still win for tests).
+  * Playable Replays overridden to default Off (caused 1 Hz hitches):
+    mods/preloaded/packages/psx.integration.playable-replays/1.0.0/manifest.toml
+  * USER FOUND THE SWITCH. STILL TO CONFIRM: a plain run (no env) is as smooth as before; check runNN.log
+    for "Smooth Motion (240 Hz) is on" and the present-slot log line.
+
+NEXT (agreed order)
+1. Confirm Step 5.3 in play (above).
+2. Smooth townspeople/NPCs and the party when it walks at map edges (still 60 Hz steps): sprite in-betweens.
+3. Step 6: flashes and shake, presentation only, each its own switch: poison-while-walking flash FIRST,
+   then battle-start and spell flashes, then screen shake.
+Later: Step 7 clean non-blurry picture; Step 8 world-map dash (same speed as town running, which felt
+normal); Step 9 coverage/AppImage/README/GitHub; battles/menus smoothing; ~7-8 ms emulator step cost;
+small battle sound stutter seen once.
+
+USEFUL FACTS
+- World-map camera X 0x80191914, Y 0x80191918 (pixels); tile bytes 0x80083E58. FF1: 60 steps/s, 1 px/step.
+- World-map frame: FILL, ~918 GP0 0x7C 16x16 tiles in 2 layers, party = 5 GP0 0x2C quads, 4 black border rects.
+- Debug server 127.0.0.1:4370 serves ONE request per TCP connection (connect per command).
+- Release builds have no frame history; measure with build-dev.

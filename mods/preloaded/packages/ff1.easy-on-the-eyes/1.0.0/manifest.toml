@@ -1,0 +1,22 @@
+format_version = 5
+id = "ff1.easy-on-the-eyes"
+version = "1.0.0"
+name = "Easy on the Eyes"
+author = "FF1OriginsRecomp"
+description = "Presentation-only comfort switches for Final Fantasy I. None of them change the game itself, its saves or its timing."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "smooth-motion"
+name = "Smooth Motion (240 Hz)"
+description = "Enabled by default. Scrolling on the world map, in towns and in dungeons is shown as four even pictures per game step on a 240 Hz display, instead of one picture held for four refreshes. The game still runs at its normal 60 steps per second. Pictures are shown about 33 ms later than without it. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "smooth-motion"
+id = "ff1.smooth-motion"

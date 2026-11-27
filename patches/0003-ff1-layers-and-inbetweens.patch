@@ -1,0 +1,634 @@
+diff -ruN a/runtime/include/gpu_render.h b/runtime/include/gpu_render.h
+--- a/runtime/include/gpu_render.h	2026-11-27 09:08:03.508000000 +0000
++++ b/runtime/include/gpu_render.h	2026-11-27 09:24:17.743000000 +0000
+@@ -33,6 +33,9 @@
+  * later GP0 command. Optional backend transition work (GL 15/24-bit VRAM
+  * ownership); software keeps no deferred state. */
+ void gr_display_mode_changed(void);
++/* FF1OriginsRecomp patch 0003: frame layer events for 240 Hz in-betweens
++ * (op 0 BEGIN x,y,w,h; 1 MARK ended-run class; 2 PHASE x,y). See gpu.c. */
++void gr_ff1_layer_mark(int op, int a, int b, int c, int d);
+ void gr_set_scale(int scale);
+ int  gr_scale(void);
+ 
+@@ -253,6 +256,8 @@
+                                int raw, int semi);
+     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
+     void (*display_mode_changed)(void);
++    /* Appended (FF1OriginsRecomp 0003): gr_ff1_layer_mark. NULL = unsupported. */
++    void (*ff1_layer_mark)(int op, int a, int b, int c, int d);
+ } GpuRenderBackend;
+ 
+ enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,
+diff -ruN a/runtime/include/present_thread.h b/runtime/include/present_thread.h
+--- a/runtime/include/present_thread.h	2026-11-27 09:24:17.736000000 +0000
++++ b/runtime/include/present_thread.h	2026-11-27 09:33:03.235000000 +0000
+@@ -29,7 +29,7 @@
+ extern "C" {
+ #endif
+ 
+-#define PT_MAX_SLOTS 4
++#define PT_MAX_SLOTS 16
+ 
+ /* Present thread: make the present context current (current != 0, return 0 on
+  * failure: pt_start then fails) or release it (current == 0). */
+@@ -79,6 +79,12 @@
+ /* Display clock (FF1OriginsRecomp patch 0002): the panel refresh in Hz, used to
+  * pace presents on a fixed grid when the swap does not wait for the display. */
+ void pt_set_refresh_hint_hz(double hz);
++/* Display clock: the NEXT pt_submit is in-between picture k of n (1..n-1) of
++ * the last whole frame submitted; it is shown at that frame's nominal time plus
++ * k/n of a period. k = 0 (default, reset by every submit) = a whole frame. */
++void pt_set_next_phase(int k, int n);
++/* 1 while the present thread runs with the display clock. */
++int  pt_display_clock_active(void);
+ 
+ #ifdef __cplusplus
+ }
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-11-27 09:08:03.491000000 +0000
++++ b/runtime/src/gpu.c	2026-11-27 09:45:45.790000000 +0000
+@@ -7821,10 +7821,116 @@
+ /* Execute a fully-collected GP0 command */
+ static void gp0_dispatch_command(uint8_t opcode);
+ 
++/* FF1OriginsRecomp patch 0003 (PSX_FF1_LAYERS=1): FF1's field frames are a
++ * FILL of the whole draw area, then runs of 16x16 textured map tiles (GP0 7Ch)
++ * and runs of everything else (sprites, people, border bars). The backend gets
++ * gr_ff1_layer_mark(op, a, b, c, d):
++ *   0 BEGIN  draw area x, y, w, h       (a full-area FILL starts a frame)
++ *   1 MARK   class of the run that ended (1 map, 0 fixed) at every change
++ *   2 PHASE  first map tile's vertex x, y (the 16-px grid offset = camera)
++ * and keeps one snapshot per run for 240 Hz in-betweens (gpu_gl_renderer.c). */
++static int s_ff1l_on = -1, s_ff1l_in = 0, s_ff1l_cls = -1, s_ff1l_first = 0;
++static uint32_t s_ff1l_tp = 0;
++static uint64_t s_ff1l_frames = 0, s_ff1l_marks = 0, s_ff1l_tiles = 0, s_ff1l_moves = 0, s_ff1l_cuts = 0;
++/* Map movement by vote: every tile of the frame's first map run (its texture
++ * page, CLUT and UV identify the tile picture) votes for every position
++ * difference to a tile with the same picture in the previous frame. A real
++ * scroll wins with most of the tiles; a jump, fade or new scene does not
++ * (cut). Range +-32 px. */
++#define FF1L_MAXT 1024
++#define FF1L_R 32
++typedef struct { int16_t x, y; uint32_t key; } Ff1Tile;
++static Ff1Tile s_ff1l_cur[FF1L_MAXT], s_ff1l_prev[FF1L_MAXT];
++static int s_ff1l_ncur = 0, s_ff1l_nprev = 0;
++static uint16_t s_ff1l_votes[(2 * FF1L_R + 1) * (2 * FF1L_R + 1)];
++static void ff1l_vote_and_send(void) {
++    int bx = 0, by = 0, best = 0, ok = 0;
++    if (s_ff1l_ncur >= 32 && s_ff1l_nprev >= 32) {
++        memset(s_ff1l_votes, 0, sizeof s_ff1l_votes);
++        /* Chain the previous frame's tiles by picture so each tile only meets
++         * tiles with the same picture. */
++        static int16_t head[2048], next[FF1L_MAXT];
++        memset(head, 0xFF, sizeof head);
++        for (int j = 0; j < s_ff1l_nprev; j++) {
++            const unsigned h = (s_ff1l_prev[j].key * 2654435761u) >> 21;
++            next[j] = head[h]; head[h] = (int16_t)j;
++        }
++        for (int i = 0; i < s_ff1l_ncur; i++) {
++            const Ff1Tile *c = &s_ff1l_cur[i];
++            for (int j = head[(c->key * 2654435761u) >> 21]; j >= 0; j = next[j]) {
++                const Ff1Tile *p = &s_ff1l_prev[j];
++                if (p->key != c->key) continue;
++                const int dx = c->x - p->x, dy = c->y - p->y;
++                if (dx < -FF1L_R || dx > FF1L_R || dy < -FF1L_R || dy > FF1L_R) continue;
++                uint16_t *v = &s_ff1l_votes[(dy + FF1L_R) * (2 * FF1L_R + 1) + dx + FF1L_R];
++                if (*v < 65535) (*v)++;
++            }
++        }
++        for (int k = 0; k < (2 * FF1L_R + 1) * (2 * FF1L_R + 1); k++)
++            if (s_ff1l_votes[k] > best) { best = s_ff1l_votes[k]; bx = k % (2 * FF1L_R + 1) - FF1L_R; by = k / (2 * FF1L_R + 1) - FF1L_R; }
++        const int n = s_ff1l_ncur < s_ff1l_nprev ? s_ff1l_ncur : s_ff1l_nprev;
++        ok = best * 10 >= n * 7;   /* at least 70% of the tiles agree */
++    }
++    if (ok) s_ff1l_moves++; else s_ff1l_cuts++;
++    gr_ff1_layer_mark(2, bx, by, ok, 0);
++    memcpy(s_ff1l_prev, s_ff1l_cur, sizeof(Ff1Tile) * (size_t)s_ff1l_ncur);
++    s_ff1l_nprev = s_ff1l_ncur;
++}
++static void ff1l_note_cmd(uint8_t op) {
++    if (s_ff1l_on < 0) {
++        const char *e = getenv("PSX_FF1_LAYERS");
++        s_ff1l_on = (e && e[0] == '1') ? 1 : 0;
++        if (s_ff1l_on) fprintf(stdout, "psxrecomp: FF1 layers: layer snapshots on\n");
++    }
++    if (!s_ff1l_on) return;
++    if (op == 0xE1) { s_ff1l_tp = gp0_cmd_buf[0] & 0x3FFu; return; }
++    if (op == 0x02) {
++        int x1, y1, x2, y2;
++        gr_get_draw_area(&x1, &y1, &x2, &y2);
++        const int fw = (int)(gp0_cmd_buf[2] & 0x3FFu), fh = (int)((gp0_cmd_buf[2] >> 16) & 0x1FFu);
++        if (fw >= x2 - x1 + 1 && fh >= y2 - y1 + 1) {   /* whole draw area: a new frame */
++            if (s_ff1l_in && s_ff1l_first) s_ff1l_nprev = 0;   /* last frame never voted */
++            gr_ff1_layer_mark(0, x1, y1, x2 - x1 + 1, y2 - y1 + 1);
++            s_ff1l_in = 1;
++            s_ff1l_cls = -1;
++            s_ff1l_first = 0;
++            s_ff1l_ncur = 0;
++            if (++s_ff1l_frames % 600 == 0)
++                fprintf(stdout, "psxrecomp: FF1 layers: frames %llu, layer changes %llu, map tiles %llu, "
++                        "moves %llu, cuts %llu\n",
++                        (unsigned long long)s_ff1l_frames, (unsigned long long)s_ff1l_marks,
++                        (unsigned long long)s_ff1l_tiles, (unsigned long long)s_ff1l_moves,
++                        (unsigned long long)s_ff1l_cuts);
++            return;
++        }
++    }
++    if (!s_ff1l_in || op < 0x20 || op > 0x7F) return;   /* drawing commands only */
++    const int cls = (op == 0x7C) ? 1 : 0;
++    if (cls) {
++        s_ff1l_tiles++;
++        if (s_ff1l_cls < 0) s_ff1l_first = 1;           /* the frame starts with map tiles */
++        if (s_ff1l_first && s_ff1l_ncur < FF1L_MAXT) {
++            const uint32_t v = gp0_cmd_buf[1];
++            int x = (int)(v & 0x7FFu), y = (int)((v >> 16) & 0x7FFu);
++            if (x & 0x400) x -= 0x800;
++            if (y & 0x400) y -= 0x800;
++            Ff1Tile *T = &s_ff1l_cur[s_ff1l_ncur++];
++            T->x = (int16_t)x; T->y = (int16_t)y;
++            T->key = (gp0_cmd_buf[2] & 0xFFFFFFFFu) ^ (s_ff1l_tp * 0x9E3779B1u);
++        }
++    }
++    if (s_ff1l_cls >= 0 && cls != s_ff1l_cls) {
++        if (s_ff1l_first) { ff1l_vote_and_send(); s_ff1l_first = 0; }
++        gr_ff1_layer_mark(1, s_ff1l_cls, 0, 0, 0);
++        s_ff1l_marks++;
++    }
++    s_ff1l_cls = cls;
++}
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
++    ff1l_note_cmd(opcode);
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+     if (ws_view_camera_addr || ws_view_manual || g_bg2d_host_size) {
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-11-27 09:08:03.470000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-11-27 09:45:45.794000000 +0000
+@@ -509,7 +509,7 @@
+     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
+     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
+     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
+-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
++    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_FF1_LAYER
+ };
+ /* GP0(A0) whose payload gpu.c is still streaming into its array (the
+  * facade's vram_upload_open, emulation thread), tracked whatever the HD
+@@ -10027,6 +10027,235 @@
+     return (float)units * (float)as / (float)scale;
+ }
+ 
++/* ---- FF1OriginsRecomp patch 0003: layer snapshots + 240 Hz in-betweens -----
++ * gpu.c reports each field frame as BEGIN (draw area), MARK (a run of map
++ * tiles or of fixed things ended), PHASE (16-px grid offset of the map). We
++ * keep one snapshot of the draw area per run (s_hr_scale, RGBA8); the last one
++ * is taken when the frame is presented. An in-between of frame N towards N+1
++ * stacks N's snapshots in order: map runs shifted by k/4 of the grid movement,
++ * fixed runs (party, people, border bars) where they changed the picture,
++ * unshifted. It is composed off-screen and shown through the same
++ * present_target_quad as a real frame. PSX_FF1_INBETWEEN=1 enables, with the
++ * display-clock present thread (pt_set_next_phase). PSX_FF1_SHOW_MAP=1 shows
++ * the first (map) snapshot instead (eye check of the sorting). */
++#define FF1_MAX_LAYERS 6
++#define FF1_FRAMES 4
++typedef struct Ff1Frame {
++    GLuint tex[FF1_MAX_LAYERS], fbo[FF1_MAX_LAYERS];
++    int    cls[FF1_MAX_LAYERS];
++    int    n, x, y, w, h, scale, cur, px, py, has_phase, overflow, state;  /* state 0 free 1 drawing 2 shown */
++    int    tw[FF1_MAX_LAYERS], th[FF1_MAX_LAYERS];
++    uint64_t id;
++} Ff1Frame;
++static Ff1Frame s_ff1f[FF1_FRAMES];
++static int      s_ff1_draw = -1, s_ff1_last = -1;
++static uint64_t s_ff1_ids = 0;
++static int      s_ff1l_show = -1, s_ff1_inb = -1;
++static GLuint   s_ff1_prog = 0, s_ff1_comp_tex = 0, s_ff1_comp_fbo = 0;
++static int      s_ff1_comp_w = 0, s_ff1_comp_h = 0;
++static GLint    s_ff1_uL[FF1_MAX_LAYERS], s_ff1_uN, s_ff1_uCls0, s_ff1_uCls1, s_ff1_uShift, s_ff1_uRect;
++static struct { uint64_t presents, finals, pairs, inb, zero, nopair, gap, ovf, nophase, notmap, size; } s_ff1st;
++
++static const char *FF1_COMP_FS =
++    "#version 330\n"
++    "in vec2 v_uv; out vec4 o;\n"
++    "uniform sampler2D L0, L1, L2, L3, L4, L5;\n"
++    "uniform int u_n; uniform ivec4 u_cls0; uniform ivec2 u_cls1; uniform vec2 u_shift;\n"
++    "vec2 at(int c){ return v_uv - (c == 1 ? u_shift : vec2(0.0)); }\n"
++    "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
++    "void main(){\n"
++    "  vec4 c = texture(L0, at(u_cls0.x)); vec2 u; vec4 a;\n"
++    "  if (u_n > 1) { u = at(u_cls0.y); a = texture(L1, u); if (differ(a, texture(L0, u))) c = a; }\n"
++    "  if (u_n > 2) { u = at(u_cls0.z); a = texture(L2, u); if (differ(a, texture(L1, u))) c = a; }\n"
++    "  if (u_n > 3) { u = at(u_cls0.w); a = texture(L3, u); if (differ(a, texture(L2, u))) c = a; }\n"
++    "  if (u_n > 4) { u = at(u_cls1.x); a = texture(L4, u); if (differ(a, texture(L3, u))) c = a; }\n"
++    "  if (u_n > 5) { u = at(u_cls1.y); a = texture(L5, u); if (differ(a, texture(L4, u))) c = a; }\n"
++    "  o = c; }\n";
++
++static int ff1_env(int *cache, const char *name) {
++    if (*cache < 0) { const char *e = getenv(name); *cache = (e && e[0] == '1') ? 1 : 0; }
++    return *cache;
++}
++
++/* Copy the hr surface's rect of F into layer i (render thread, batches flushed). */
++static void ff1_snap(Ff1Frame *F, int i) {
++    const int S = F->scale, W = F->w * S, H = F->h * S;
++    flush_flat_batch();
++    flush_tex_batch();
++    flush_cpu_upload();
++    GLint tex_prev = 0, rd_prev = 0, dr_prev = 0;
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_prev);
++    glGetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &rd_prev);
++    glGetIntegerv(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */, &dr_prev);
++    const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
++    if (!F->tex[i] || F->tw[i] != W || F->th[i] != H) {
++        if (F->fbo[i]) p_glDeleteFramebuffers(1, &F->fbo[i]);
++        if (F->tex[i]) glDeleteTextures(1, &F->tex[i]);
++        F->tex[i] = make_tex(GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE);
++        p_glGenFramebuffers(1, &F->fbo[i]);
++        p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, F->fbo[i]);
++        p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, F->tex[i], 0);
++        F->tw[i] = W; F->th[i] = H;
++    }
++    glDisable(GL_SCISSOR_TEST);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, F->fbo[i]);
++    p_glBlitFramebuffer(F->x * S, F->y * S, F->x * S + W, F->y * S + H, 0, 0, W, H,
++                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd_prev);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, (GLuint)dr_prev);
++    if (sc) glEnable(GL_SCISSOR_TEST);
++    glBindTexture(GL_TEXTURE_2D, (GLuint)tex_prev);
++}
++
++static void glb_ff1_layer_mark(int op, int a, int b, int c, int d) {
++    if (!s_ctx || !s_raster_ok || s_hiw || !s_hr_fbo) return;
++    if (op == 0) {                                   /* BEGIN */
++        if (c <= 0 || d <= 0 || a < 0 || b < 0 || a + c > VRAM_W || b + d > VRAM_H) { s_ff1_draw = -1; return; }
++        int idx = -1;
++        for (int k = 1; k <= FF1_FRAMES && idx < 0; k++) {
++            const int i = ((s_ff1_draw < 0 ? 0 : s_ff1_draw) + k) % FF1_FRAMES;
++            if (i != s_ff1_last) idx = i;
++        }
++        Ff1Frame *F = &s_ff1f[idx];
++        F->x = a; F->y = b; F->w = c; F->h = d; F->scale = s_hr_scale;
++        F->n = 0; F->cur = -1; F->has_phase = 0; F->overflow = 0; F->state = 1; F->id = ++s_ff1_ids;
++        s_ff1_draw = idx;
++        return;
++    }
++    if (s_ff1_draw < 0) return;
++    Ff1Frame *F = &s_ff1f[s_ff1_draw];
++    if (F->state != 1) return;
++    if (op == 1) {                                   /* MARK: a run of class a ended */
++        if (F->n < FF1_MAX_LAYERS - 1) { ff1_snap(F, F->n); F->cls[F->n] = a; F->n++; }
++        else F->overflow = 1;
++        F->cur = 1 - a;
++    } else if (op == 2) {                            /* MOVE: map moved (a,b) since the last frame; c = sure */
++        F->px = a; F->py = b; F->has_phase = c ? 1 : 0;
++        if (F->cur < 0) F->cur = 1;
++    }
++}
++
++/* Compose frame P's layers with the map shifted by (sx, sy) native px into the
++ * composite texture. Returns 1 on success. GL state is restored. */
++static int ff1_compose(const Ff1Frame *P, float sx, float sy) {
++    const int W = P->w * P->scale, H = P->h * P->scale;
++    if (!s_ff1_prog) {
++        s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
++        if (!s_ff1_prog) { s_ff1_prog = (GLuint)-1; fprintf(stdout, "psxrecomp: FF1 in-betweens: shader failed\n"); }
++        else {
++            static const char *nm[FF1_MAX_LAYERS] = { "L0", "L1", "L2", "L3", "L4", "L5" };
++            for (int i = 0; i < FF1_MAX_LAYERS; i++) s_ff1_uL[i] = p_glGetUniformLocation(s_ff1_prog, nm[i]);
++            s_ff1_uN = p_glGetUniformLocation(s_ff1_prog, "u_n");
++            s_ff1_uCls0 = p_glGetUniformLocation(s_ff1_prog, "u_cls0");
++            s_ff1_uCls1 = p_glGetUniformLocation(s_ff1_prog, "u_cls1");
++            s_ff1_uShift = p_glGetUniformLocation(s_ff1_prog, "u_shift");
++            s_ff1_uRect = p_glGetUniformLocation(s_ff1_prog, "u_uv_rect");
++        }
++    }
++    if (s_ff1_prog == (GLuint)-1) return 0;
++    GLint prog_prev = 0, vao_prev = 0, act_prev = 0, rd_prev = 0, dr_prev = 0, vp[4];
++    GLint tb[FF1_MAX_LAYERS];
++    glGetIntegerv(0x8B8D /* CURRENT_PROGRAM */, &prog_prev);
++    glGetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING */, &vao_prev);
++    glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &act_prev);
++    glGetIntegerv(0x8CAA, &rd_prev);
++    glGetIntegerv(0x8CA6, &dr_prev);
++    glGetIntegerv(GL_VIEWPORT, vp);
++    const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), bl = glIsEnabled(GL_BLEND);
++    for (int i = 0; i < FF1_MAX_LAYERS; i++) {
++        p_glActiveTexture(PSXGL_TEXTURE0 + i);
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb[i]);
++    }
++    if (!s_ff1_comp_tex || s_ff1_comp_w != W || s_ff1_comp_h != H) {
++        if (s_ff1_comp_fbo) p_glDeleteFramebuffers(1, &s_ff1_comp_fbo);
++        if (s_ff1_comp_tex) glDeleteTextures(1, &s_ff1_comp_tex);
++        p_glActiveTexture(PSXGL_TEXTURE0);
++        s_ff1_comp_tex = make_tex(GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE);
++        p_glGenFramebuffers(1, &s_ff1_comp_fbo);
++        p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, s_ff1_comp_fbo);
++        p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_ff1_comp_tex, 0);
++        s_ff1_comp_w = W; s_ff1_comp_h = H;
++    }
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, s_ff1_comp_fbo);
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_BLEND);
++    glViewport(0, 0, W, H);
++    p_glUseProgram(s_ff1_prog);
++    for (int i = 0; i < FF1_MAX_LAYERS; i++) {
++        p_glActiveTexture(PSXGL_TEXTURE0 + i);
++        glBindTexture(GL_TEXTURE_2D, P->tex[i < P->n ? i : 0]);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        p_glUniform1i(s_ff1_uL[i], i);
++    }
++    int cl[FF1_MAX_LAYERS] = { 0 };
++    for (int i = 0; i < P->n && i < FF1_MAX_LAYERS; i++) cl[i] = P->cls[i];
++    p_glUniform1i(s_ff1_uN, P->n);
++    p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
++    p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
++    p_glUniform2f(s_ff1_uShift, sx / (float)P->w, sy / (float)P->h);
++    /* Rendering INTO a texture: window row 0 is texel row 0 (bottom-up), while
++     * the snapshots hold VRAM's top row at texel row 0. Sample v = 0 at the
++     * viewport's bottom so the composite keeps the snapshots' orientation
++     * (PRESENT_VS maps the viewport top to u_uv_rect.y). */
++    p_glUniform4f(s_ff1_uRect, 0.f, 1.f, 1.f, 0.f);
++    p_glBindVertexArray(s_present_vao);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    for (int i = FF1_MAX_LAYERS - 1; i >= 0; i--) {
++        p_glActiveTexture(PSXGL_TEXTURE0 + i);
++        glBindTexture(GL_TEXTURE_2D, (GLuint)tb[i]);
++    }
++    p_glActiveTexture((GLenum)act_prev);
++    p_glBindVertexArray((GLuint)vao_prev);
++    p_glUseProgram((GLuint)prog_prev);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd_prev);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, (GLuint)dr_prev);
++    glViewport(vp[0], vp[1], vp[2], vp[3]);
++    if (sc) glEnable(GL_SCISSOR_TEST);
++    if (bl) glEnable(GL_BLEND);
++    return 1;
++}
++
++/* At a present of (disp rect): finalize the frame drawn there, decide the
++ * in-between pair with the previously shown frame. Returns the finalized
++ * frame (or NULL) and, via *pair_prev, the previous frame when in-betweens
++ * should be shown, with the grid movement in *dx, *dy. */
++static Ff1Frame *ff1_on_present(int disp_x, int disp_y, int w, int h, Ff1Frame **pair_prev, int *dx, int *dy) {
++    *pair_prev = NULL;
++    Ff1Frame *F = NULL;
++    for (int i = 0; i < FF1_FRAMES; i++) {
++        Ff1Frame *C = &s_ff1f[i];
++        if (C->state == 1 && C->x == disp_x && C->y == disp_y && C->w == w && C->h == h &&
++            (!F || C->id > F->id)) F = C;
++    }
++    if (!F) return NULL;
++    s_ff1st.finals++;
++    if (F->n < FF1_MAX_LAYERS) {
++        const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : 1 - F->cls[F->n - 1];
++        ff1_snap(F, F->n);
++        F->cls[F->n] = c;
++        F->n++;
++    } else F->overflow = 1;
++    F->state = 2;
++    Ff1Frame *P = (s_ff1_last >= 0 && s_ff1f[s_ff1_last].state == 2) ? &s_ff1f[s_ff1_last] : NULL;
++    if (P && P != F) P->state = 2;
++    s_ff1_last = (int)(F - s_ff1f);
++    if (!P || P == F)                     { s_ff1st.nopair++;  return F; }
++    if (P->id + 1 != F->id)               { s_ff1st.gap++;     return F; }
++    if (P->overflow || F->overflow)       { s_ff1st.ovf++;     return F; }
++    if (!F->has_phase)                    { s_ff1st.nophase++; return F; }   /* no sure move: a cut */
++    if (P->cls[0] != 1)                   { s_ff1st.notmap++;  return F; }
++    if (P->w != F->w || P->h != F->h || P->scale != F->scale || P->scale != s_hr_scale) { s_ff1st.size++; return F; }
++    *dx = F->px;
++    *dy = F->py;
++    if (*dx < -16 || *dx > 16 || *dy < -16 || *dy > 16) { s_ff1st.nophase++; return F; }
++    if (!*dx && !*dy)                     { s_ff1st.zero++;    return F; }
++    s_ff1st.pairs++;
++    *pair_prev = P;
++    return F;
++}
++
+ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
+                               int force_4_3) {
+     /* The crop a pass applies (transaction_begin), taken on the emulation
+@@ -10099,6 +10328,47 @@
+         src_fbo=geometry_fbo;src_tex=geometry_tex;src_tw=VRAM_W;
+         src_x=geometry_crop[0];src_y=geometry_crop[1];src_scale=geometry_scale;
+     }
++    /* FF1OriginsRecomp patch 0003: finalize this frame's layers; show frame
++     * N's three in-betweens (towards this frame N+1) before this frame. */
++    Ff1Frame *ff1_cur = NULL;
++    if (!geometry && !s_hiw && s_hr_fbo) {
++        Ff1Frame *ff1_prev = NULL;
++        int ff1_dx = 0, ff1_dy = 0;
++        s_ff1st.presents++;
++        ff1_cur = ff1_on_present(disp_x, disp_y, w, h, &ff1_prev, &ff1_dx, &ff1_dy);
++        if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
++            for (int k = 1; k < 4; k++) {
++                if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f)) break;
++                p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++                glDisable(GL_SCISSOR_TEST);
++                glViewport(0, 0, ww, wh);
++                if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
++                    glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
++                }
++                present_bezel(ww, wh, lx, ly, lw, lh);
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                                    lx, ly, lw, lh, 1, 1, ff1_prev->scale);
++                pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
++                pt_set_next_phase(k, 4);
++                gl_swap_with_osd();
++                s_ff1st.inb++;
++            }
++        }
++        if (s_ff1st.presents % 600 == 0) {
++            PtStats pst;
++            pt_get_stats(&pst);
++            fprintf(stdout, "psxrecomp: present slots: %d, queue high %d, producer waits %llu (%.1f ms total)\n",
++                    pst.slots, pst.queued_high, (unsigned long long)pst.waits, (double)pst.wait_ns / 1e6);
++            fprintf(stdout, "psxrecomp: FF1 in-betweens: presents %llu, frames %llu, pairs %llu, in-betweens %llu; "
++                    "no move %llu, no pair %llu, gap %llu, overflow %llu, cut %llu, not map-first %llu, size %llu\n",
++                    (unsigned long long)s_ff1st.presents, (unsigned long long)s_ff1st.finals,
++                    (unsigned long long)s_ff1st.pairs, (unsigned long long)s_ff1st.inb,
++                    (unsigned long long)s_ff1st.zero, (unsigned long long)s_ff1st.nopair,
++                    (unsigned long long)s_ff1st.gap, (unsigned long long)s_ff1st.ovf,
++                    (unsigned long long)s_ff1st.nophase, (unsigned long long)s_ff1st.notmap,
++                    (unsigned long long)s_ff1st.size);
++        }
++    }
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);
+     glViewport(0, 0, ww, wh);
+@@ -10114,6 +10384,13 @@
+             tw = present_alloc_extent(src_tw, s_hr_scale);
+             th = present_alloc_extent(VRAM_H, s_hr_scale);
+         }
++        Ff1Frame *ff1_show = NULL;
++        if (ff1_env(&s_ff1l_show, "PSX_FF1_SHOW_MAP") && ff1_cur && ff1_cur->n > 0 && !geometry && src_tex == s_hr_tex)
++            ff1_show = ff1_cur;
++        if (ff1_show)
++            present_target_quad(ff1_show->tex[0], (float)w, (float)h, 0, 0, w, h, linear,
++                                lx, ly, lw, lh, 1, 1, ff1_show->scale);
++        else
+         present_target_quad(src_tex, tw, th,
+                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
+         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
+@@ -10917,6 +11194,7 @@
+     .set_depth_triangle = glb_set_depth_triangle,
+     .wide_feedback_rect = glb_wide_feedback_rect,
+     .display_mode_changed = depth24_upload_policy,
++    .ff1_layer_mark = glb_ff1_layer_mark,
+ };
+ 
+ /* ==== Render thread: recording, replay, hand-off ===========================
+@@ -11590,6 +11868,10 @@
+ 
+ /* A GP1 transition must retire queued render-thread work before it moves
+  * VRAM ownership. */
++static void rtb_ff1_layer_mark(int op, int a, int b, int c, int d) {
++    RTH_DIRECT_OR(RTH_REC(RTH_FF1_LAYER, 0, op, a, b, c, d));
++    glb_ff1_layer_mark(op, a, b, c, d);
++}
+ static void rtb_display_mode_changed(void) {
+     GL_RT_SYNC("display_mode_changed");
+     depth24_upload_policy();
+@@ -11629,6 +11911,7 @@
+     .vram_upload_open = rtb_vram_upload_open,
+     .wide_feedback_rect = rtb_wide_feedback_rect,
+     .display_mode_changed = rtb_display_mode_changed,
++    .ff1_layer_mark = rtb_ff1_layer_mark,
+ };
+ 
+ /* ---- replay (render thread) ---------------------------------------------- */
+@@ -11662,6 +11945,7 @@
+         break;
+     }
+     case RTH_FILL:      glb_fill_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
++    case RTH_FF1_LAYER: glb_ff1_layer_mark(v[0], v[1], v[2], v[3], v[4]); break;
+     case RTH_COPY:      glb_copy_rect(v[0], v[1], v[2], v[3], v[4], v[5]); break;
+     case RTH_FLAT_TRI:  glb_draw_flat_triangle(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6]); break;
+     case RTH_GOURAUD_TRI:
+diff -ruN a/runtime/src/gpu_render.c b/runtime/src/gpu_render.c
+--- a/runtime/src/gpu_render.c	2026-11-27 09:08:03.500000000 +0000
++++ b/runtime/src/gpu_render.c	2026-11-27 09:24:17.741000000 +0000
+@@ -313,6 +313,9 @@
+ }
+ 
+ /* GP1 display registers are already updated by the caller. */
++void gr_ff1_layer_mark(int op, int a, int b, int c, int d) {
++    if (g_b->ff1_layer_mark) g_b->ff1_layer_mark(op, a, b, c, d);
++}
+ void gr_display_mode_changed(void) {
+     if (g_b->display_mode_changed) g_b->display_mode_changed();
+ }
+diff -ruN a/runtime/src/present_thread.c b/runtime/src/present_thread.c
+--- a/runtime/src/present_thread.c	2026-11-27 09:24:17.734000000 +0000
++++ b/runtime/src/present_thread.c	2026-11-27 10:03:19.933000000 +0000
+@@ -81,8 +81,10 @@
+      * frame whose nominal time has come, otherwise the frame on screen again. */
+     int      dc_on;
+     uint64_t dc_period_ns, dc_delay_ns, dc_refresh_ns, dc_hint_ns;
++    int64_t  dc_adj_ns;                /* phase lock: keeps due times mid-refresh */
+     uint64_t submit_ns[PT_MAX_SLOTS], nominal_ns[PT_MAX_SLOTS], seq[PT_MAX_SLOTS];
+     uint64_t submit_seq, last_nominal_ns, last_submit_ns;
++    int      next_k, next_n;           /* phase of the next submission (0 = whole frame) */
+     FILE    *dc_log;
+ } P;
+ static int s_pt_inited = 0;
+@@ -121,16 +123,23 @@
+         while (shown < 0 && !P.q_len && !P.stop) cnd_wait(&P.cv, &P.mtx);
+         if (P.stop && !P.q_len) break;
+         uint64_t now = now_ns();
++        /* The picture presented now appears at the next refresh: one refresh
++         * after the last swap returned (blocking swaps return at a refresh),
++         * else one refresh from now. Due = nominal + delay + phase lock. */
++        uint64_t vs_next = (last_swap && now < last_swap + P.dc_refresh_ns + P.dc_refresh_ns / 2)
++                               ? last_swap + P.dc_refresh_ns : now + P.dc_refresh_ns;
++#define DC_DUE(s) ((uint64_t)((int64_t)(P.nominal_ns[(s)] + P.dc_delay_ns) + P.dc_adj_ns))
+         /* Pick the newest queued frame that is due by the next refresh. */
+         int pick = -1, dropped = 0;
+         while (P.q_len) {
+             const int s = P.queue[P.q_head];
+-            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns && pick >= 0) break;
+-            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns && shown >= 0) break;
+-            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns) {
++            if (DC_DUE(s) > vs_next && pick >= 0) break;
++            if (DC_DUE(s) > vs_next && shown >= 0) break;
++            if (DC_DUE(s) > vs_next) {
+                 /* first frame not due yet: sleep until it is */
+-                cnd_wait_ns(&P.cv, &P.mtx, P.nominal_ns[s] + P.dc_delay_ns - now - P.dc_refresh_ns);
++                cnd_wait_ns(&P.cv, &P.mtx, DC_DUE(s) - vs_next);
+                 now = now_ns();
++                vs_next = now + P.dc_refresh_ns;
+                 if (P.stop) break;
+                 continue;
+             }
+@@ -148,6 +157,16 @@
+         void *ready = NULL;
+         int is_new = 0;
+         if (pick >= 0) {
++            /* Phase lock: steer the due time of the picture shown at vs_next to
++             * half a refresh before it, so jitter never tips a picture into a
++             * neighbouring refresh (in-betweens arrive once per refresh). */
++            {
++                const int64_t err = (int64_t)(vs_next - DC_DUE(pick)) - (int64_t)(P.dc_refresh_ns / 2);
++                P.dc_adj_ns += err / 16;
++                const int64_t lim = (int64_t)P.dc_period_ns;
++                if (P.dc_adj_ns > lim) P.dc_adj_ns = lim;
++                if (P.dc_adj_ns < -lim) P.dc_adj_ns = -lim;
++            }
+             if (shown >= 0 && shown != pick) P.state[shown] = S_FREE;
+             shown = pick;
+             shown_seq = P.seq[pick];
+@@ -158,8 +177,8 @@
+             cnd_bcast(&P.cv);
+         }
+         if (shown < 0) continue;
+-        const uint64_t lateness = is_new && now + P.dc_refresh_ns > P.nominal_ns[shown] + P.dc_delay_ns
+-            ? now + P.dc_refresh_ns - (P.nominal_ns[shown] + P.dc_delay_ns) : 0;
++        const uint64_t lateness = is_new && vs_next > DC_DUE(shown) + P.dc_refresh_ns
++            ? vs_next - DC_DUE(shown) - P.dc_refresh_ns : 0;
+         const int slot = shown;
+         mtx_unlock(&P.mtx);
+         const uint64_t t0 = now_ns();
+@@ -287,6 +306,7 @@
+         P.dc_delay_ns = (uint64_t)(dper * (double)P.dc_period_ns);
+         P.dc_refresh_ns = P.dc_hint_ns ? P.dc_hint_ns : 4170000ull;   /* refined from blocking swaps */
+         P.submit_seq = P.last_nominal_ns = P.last_submit_ns = 0;
++        P.dc_adj_ns = 0;
+         if (P.dc_log) { fclose(P.dc_log); P.dc_log = NULL; }
+         const char *lg = getenv("PSX_PRESENT_LOG");
+         if (P.dc_on && lg && lg[0]) {
+@@ -376,7 +396,13 @@
+     P.state[cur] = S_QUEUED;
+     P.submit_ns[cur] = now_ns();
+     P.seq[cur] = ++P.submit_seq;
+-    if (P.dc_on) dc_assign_nominal(cur);
++    if (P.dc_on) {
++        if (P.next_k > 0 && P.next_n > 1 && P.next_k < P.next_n && P.last_nominal_ns)
++            P.nominal_ns[cur] = P.last_nominal_ns + (uint64_t)P.next_k * P.dc_period_ns / (uint64_t)P.next_n;
++        else
++            dc_assign_nominal(cur);
++    }
++    P.next_k = P.next_n = 0;
+     P.queue[(P.q_head + P.q_len) % PT_MAX_SLOTS] = cur;
+     P.q_len++;
+     P.st.submits++;
+@@ -421,6 +447,15 @@
+     mtx_unlock(&P.mtx);
+ }
+ 
++void pt_set_next_phase(int k, int n) {
++    if (!P.running) return;
++    mtx_lock(&P.mtx);
++    P.next_k = k; P.next_n = n;
++    mtx_unlock(&P.mtx);
++}
++
++int pt_display_clock_active(void) { return P.running && P.dc_on; }
++
+ void pt_set_refresh_hint_hz(double hz) {
+     if (!s_pt_inited) { mtx_init(&P.mtx); cnd_init(&P.cv); s_pt_inited = 1; }
+     mtx_lock(&P.mtx);

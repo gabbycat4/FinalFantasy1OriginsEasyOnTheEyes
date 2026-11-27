@@ -1,0 +1,46 @@
+/*
+ * FF1 Origins: "Easy on the Eyes" switches (mods/preloaded/packages/
+ * ff1.easy-on-the-eyes). Each feature in that package is an On/Off switch on
+ * the launcher's Mods page; this file is the code behind them.
+ *
+ * Smooth Motion (240 Hz): turns on the pieces measured in notes.txt Step 5:
+ * render thread, present thread with 16 slots, the display clock (2-period
+ * delay), the FF1 layer snapshots and the 240 Hz in-between pictures.
+ *
+ * Activation runs once per launch, after the launcher commits the mod plan and
+ * before the renderer, the render thread and the present thread start, so
+ * setting the runtime's own switches here is enough. setenv(..., 0) never
+ * overwrites: a value typed before the command (PSX_FF1_INBETWEEN=0 ...) still
+ * wins, which keeps one-off A/B tests possible. When the switch is Off nothing
+ * here runs and the game presents exactly as stock PSXRecomp does.
+ */
+#define _POSIX_C_SOURCE 200809L /* setenv */
+#include "mod_plugins.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static void ff1_default(const char *name, const char *value) {
+    const char *was = getenv(name);
+    if (was && was[0]) {
+        fprintf(stdout, "psxrecomp: Smooth Motion: %s=%s (set by you, kept)\n", name, was);
+        return;
+    }
+    setenv(name, value, 0);
+}
+
+static void ff1_smooth_motion_activate(void) {
+    ff1_default("PSX_RENDER_THREAD", "1");
+    ff1_default("PSX_PRESENT_THREAD", "1");
+    ff1_default("PSX_PRESENT_THREAD_SLOTS", "16");
+    ff1_default("PSX_DISPLAY_CLOCK", "1");
+    ff1_default("PSX_DISPLAY_CLOCK_DELAY_PERIODS", "2");
+    ff1_default("PSX_FF1_LAYERS", "1");
+    ff1_default("PSX_FF1_INBETWEEN", "1");
+    fprintf(stdout, "psxrecomp: Smooth Motion (240 Hz) is on\n");
+}
+
+PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
+    (void)psx_mod_register_activation_plugin("ff1.smooth-motion",
+                                             ff1_smooth_motion_activate);
+}
