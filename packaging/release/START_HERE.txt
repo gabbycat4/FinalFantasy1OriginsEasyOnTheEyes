@@ -1,11 +1,14 @@
-FF1Origins @VERSION@
+Final Fantasy I Origins - Easy on the Eyes @VERSION@
 
-Launch FF1Origins_Recompiled on Windows, or the AppImage on Linux, and choose your
-legally owned FF1Origins disc when prompted. No game disc or retail BIOS
-image is included. OpenBIOS is bundled.
+Linux AppImage. Make it executable (chmod +x) and launch it, then choose your
+own legally owned Final Fantasy Origins (USA, SLUS-01541) disc image (.cue/.bin)
+when prompted. No game disc or retail BIOS image is included. OpenBIOS is bundled.
 
-Use the launcher to configure controls and mods. Internal Resolution starts
-at 4x on a fresh profile; its 1x through 32x choices remain subject to your
-GPU's texture and memory limits. Existing saved choices remain yours.
+Boots straight into Final Fantasy I (Final Fantasy II is not part of this build).
 
-Keep your native memory cards and settings when updating the application.
+Mods page switches (apply on next launch):
+  Easy on the Eyes: Smooth Motion (240 Hz), Smooth People, Calm Poison Flash,
+                    Hide Poison Flash Completely (off), Hide Critical Hit Flash
+  Gameplay:         World Map Dash (hold Circle on the world map)
+
+Settings, saves and memory cards live in ~/.local/share and are kept across updates.

@@ -409,3 +409,11 @@ Not a framework patch (mod API psx_mod_read/write_*). Untested: vehicles (ship/c
 Step 8 try 1 (user 18:20, run34): dash broken in towns AND world map. Cause: pad address mis-computed
 (0x80090000 - 30248 = 0x800889D8, not 0x80088AD8): the plugin read an always-zero word, saw Circle released and
 cleared the flag at every step start. Fixed: held pad word = 0x800889E0 (ram-dash dumps hold 0x2080 = Circle+Left).
+
+## Step 9 (user 18:32): GitHub + Linux AppImage only, name "Final Fantasy I Origins - Easy on the Eyes"
+README.md rewritten (features, switches, how 240 Hz was built, build from source, legal, credits); VERSION 1.0.0;
+packaging/release.toml name FF1-Origins-Easy-on-the-Eyes + display name; .desktop Name; START_HERE (Linux);
+RELEASE_NOTES_v1.0.0.md. .gitignore: /generated/ and /measurements/ are NOT committed (game C from the disc;
+captures). AppImage: scripts/package_release.sh --channel public --platform linux --allow-dirty (dirty = our
+patches inside psxrecomp/). Repo: gabbycat4/FinalFantasy1OriginsEasyOnTheEyes. World Map Dash try 2 (pad fix)
+committed by user 18:3x (4706656 + fix).

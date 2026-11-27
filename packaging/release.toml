@@ -3,8 +3,8 @@
 schema = 1
 
 [product]
-name = "ffo"
-display_name = "FF1Origins"
+name = "FF1-Origins-Easy-on-the-Eyes"
+display_name = "Final Fantasy I Origins - Easy on the Eyes"
 exe_name = "FF1Origins_Recompiled"
 version_file = "VERSION"
 

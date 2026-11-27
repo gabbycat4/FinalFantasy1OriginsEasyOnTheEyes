@@ -43,7 +43,7 @@ NEXT (user 18:02: 'looks perfect'; SKIP the rest of Step 6, Step 7, battle/menu 
    build + test (hold Circle on the world map; check ships/airship, battles after running), then commit.
 2. Question from user: is the game beatable start to finish? (answered: very likely; no full playthrough yet;
    keep several saves; psx_last_run_report.json + runNN.log tell us what happened if anything breaks).
-Later only if asked: Step 9 AppImage/README/GitHub.
+3. Step 9 GitHub + AppImage in progress (notes Step 9).
 
 USEFUL FACTS
 - World-map camera X 0x80191914, Y 0x80191918 (pixels); tile bytes 0x80083E58. FF1: 60 steps/s, 1 px/step.
