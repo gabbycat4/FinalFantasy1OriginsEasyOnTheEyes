@@ -37,16 +37,13 @@ DONE
 - Step 5.4 (user: 'seemed decent', run26): patch 0004 Smooth People + Mods switch "Smooth People" (default On).
   See notes.txt Step 5.4. Townspeople walk 1 px / 6 steps; now glide 1/6 px per step.
 
-NEXT (agreed order)
-1. Step 6.1 Calm Poison Flash done (default 0.10 + Hide switch); rebuild once, check, commit.
-2. Step 6.3 Hide Critical Hit Flash (patch 0006, default on): build, check, commit.
-2b. Step 6.2 battle-start flash: measured (notes Step 6.1 measure): striped line slide + white-out + fade to black.
-3. Longer look at Smooth People (roofs, edges, dungeons); present queue high was 12/16.
-3. Step 6: flashes and shake, presentation only, each its own switch: poison-while-walking flash FIRST,
-   then battle-start and spell flashes, then screen shake.
-Later: Step 7 clean non-blurry picture; Step 8 world-map dash (same speed as town running, which felt
-normal); Step 9 coverage/AppImage/README/GitHub; battles/menus smoothing; ~7-8 ms emulator step cost;
-small battle sound stutter seen once.
+NEXT (user 18:02: 'looks perfect'; SKIP the rest of Step 6, Step 7, battle/menu smoothing)
+- Step 6.1 Calm Poison Flash + 6.3 Hide Critical Hit Flash: DONE, committed (0e6128f), crit tested (run32).
+1. Step 8 World Map Dash: WRITTEN (src/ff1_world_map_dash.c, package ff1.world-map-dash, notes Step 8);
+   build + test (hold Circle on the world map; check ships/airship, battles after running), then commit.
+2. Question from user: is the game beatable start to finish? (answered: very likely; no full playthrough yet;
+   keep several saves; psx_last_run_report.json + runNN.log tell us what happened if anything breaks).
+Later only if asked: Step 9 AppImage/README/GitHub.
 
 USEFUL FACTS
 - World-map camera X 0x80191914, Y 0x80191918 (pixels); tile bytes 0x80083E58. FF1: 60 steps/s, 1 px/step.

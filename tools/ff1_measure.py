@@ -842,6 +842,114 @@ def gpusummary(args):
     print(f"Saved {args.out_dir}/{name}.txt")
 
 
+def dashprobe(args):
+    """Step 8: how does the town run work? Samples RAM 4x/s plus the pad of every frame while you walk and run,
+    finds the values that move 1x when walking and faster when running, then traces which game code writes them
+    and saves a RAM image (git-ignored, never publish) for reading that code."""
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    where = "a TOWN" if args.scene == "town" else "the WORLD MAP"
+    print(f"In {where}, with the D-pad: hold RIGHT ~3 s, stop ~1 s, hold RIGHT + CIRCLE ~3 s, stop ~1 s,")
+    print("hold LEFT ~3 s, stop ~1 s, hold LEFT + CIRCLE ~3 s, stop. (Walls are fine; open ground is better.)")
+    print(f"Recording for {args.seconds} s...")
+    samples, padmap, last = [], {}, newest_frame(d)
+    t_end = time.time() + args.seconds
+    while time.time() < t_end:
+        ram = bytes.fromhex(d.cmd("read_ram", addr=f"0x{RAM_BASE:08X}", len=RAM_LEN)["hex"])
+        f1 = newest_frame(d)
+        samples.append((f1, ram))
+        if f1 > last:
+            padmap.update(pads(d, last + 1, f1)); last = f1
+        sys.stdout.write(f"\r  samples {len(samples):3d}  frame {f1}   "); sys.stdout.flush()
+        time.sleep(0.25)
+    print()
+    vals = list(padmap.values())
+    active_low = Counter(vals).most_common(1)[0][0] & 0xF0 == 0xF0 if vals else True
+    held_other = Counter()
+    for v in vals:
+        m = pressed(v, active_low) & ~0xF0 & 0xFFFF
+        if m: held_other[m] += 1
+    run_mask = held_other.most_common(1)[0][0] if held_other else 0x2000
+    report = []
+    say = lambda s="": (print(s), report.append(s))
+    say(f"scene {args.scene}: {len(samples)} samples, frames {samples[0][0]}..{samples[-1][0]}, "
+        f"run button mask {run_mask:#06x} (other buttons seen: " +
+        ", ".join(f"{m:#06x}:{c}" for m, c in held_other.most_common(4)) + ")")
+    labels = []
+    for i in range(len(samples) - 1):
+        fa, fb = samples[i][0], samples[i + 1][0]
+        ps = [padmap.get(f) for f in range(fa + 1, fb + 1)]
+        if fb <= fa or any(p is None for p in ps):
+            labels.append(None); continue
+        hs = {(pressed(p, active_low) & 0xF0, bool(pressed(p, active_low) & run_mask)) for p in ps}
+        if len(hs) != 1:
+            labels.append(None); continue
+        dpad, run = hs.pop()
+        if dpad == 0: labels.append("S")
+        elif dpad in (RIGHT, LEFT): labels.append(("R" if dpad == RIGHT else "L") + ("+run" if run else ""))
+        else: labels.append(None)
+    say("segments: " + " ".join(f"{k}={v}" for k, v in sorted(Counter(l or "-" for l in labels).items())))
+
+    def delta(a, b):
+        x = (b - a) % 65536
+        return x - 65536 if x >= 32768 else x
+    cands = None
+    for kind in ("walk", "run"):            # must change in one walking AND one running interval
+        for i, l in enumerate(labels):
+            if l and l != "S" and (("+run" in l) == (kind == "run")):
+                a, b = samples[i][1], samples[i + 1][1]
+                c = {o & ~1 for o in range(RAM_LEN) if a[o] != b[o]}
+                cands = c if cands is None else cands & c
+                break
+    cands = cands or set()
+    say(f"{len(cands)} candidate halfwords")
+    res = []
+    for o in sorted(cands):
+        rate = {"walk": [], "run": []}; bad = good = 0
+        for i, l in enumerate(labels):
+            if l is None: continue
+            a = samples[i][1]; b = samples[i + 1][1]
+            dv = delta(a[o] | (a[o + 1] << 8), b[o] | (b[o + 1] << 8))
+            nf = samples[i + 1][0] - samples[i][0]
+            if l == "S":
+                ok = dv == 0
+            else:
+                sgn = 1 if l[0] == "R" else -1
+                ok = dv * sgn > 0 or dv * sgn < 0
+                if ok: rate["run" if "+run" in l else "walk"].append(abs(dv) / nf)
+            good += ok; bad += not ok
+        if good + bad and good / (good + bad) >= 0.7 and rate["walk"] and rate["run"]:
+            w = sorted(rate["walk"])[len(rate["walk"]) // 2]; r = sorted(rate["run"])[len(rate["run"]) // 2]
+            res.append((r / w if w else 0, good / (good + bad), o, w, r))
+    res.sort(key=lambda t: (-t[1], -t[0]))
+    say("\nvalues that move with left/right: ratio run/walk, score, address, walk px/frame, run px/frame")
+    for ratio, sc, o, w, r in res[:args.top]:
+        say(f"  x{ratio:4.2f} {sc:4.2f}  0x{RAM_BASE + o:08X}  walk {w:5.2f}  run {r:5.2f}")
+    faster = [t for t in res if t[0] >= 1.5][:3]
+    if faster:
+        lo = min(t[2] for t in faster) & 0x1FFFFF; hi = max(t[2] for t in faster) + 2
+        d.cmd("wtrace_clear"); d.cmd("wtrace_range", lo=f"0x{lo:08X}", hi=f"0x{hi:08X}")
+        print("\nNow hold RIGHT + CIRCLE (or LEFT + CIRCLE) for about 3 s...")
+        time.sleep(args.trace_wait)
+        es = d.cmd("wtrace_dump", addr_lo=f"0x{lo:08X}", addr_hi=f"0x{hi:08X}", count=4000)["entries"]
+        d.cmd("wtrace_range", lo="0x0", hi="0x0")
+        by = Counter((e["addr"], e["pc"], e["ra"], e["func"]) for e in es)
+        say(f"\nwriters of 0x{RAM_BASE + lo:08X}..0x{RAM_BASE + hi:08X} ({len(es)} writes): addr pc ra func count")
+        for (a, pc, ra, fn), n in by.most_common(20):
+            say(f"  {a} pc {pc} ra {ra} func {fn} : {n}")
+    ram = bytes.fromhex(d.cmd("read_ram", addr=f"0x{RAM_BASE:08X}", len=RAM_LEN)["hex"])
+    os.makedirs("build-dev", exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with open(os.path.join("build-dev", f"ram-dash-{args.scene}-{stamp}.bin"), "wb") as fh:
+        fh.write(ram)
+    os.makedirs(args.out_dir, exist_ok=True)
+    with open(os.path.join(args.out_dir, f"dashprobe-{args.scene}-{stamp}.txt"), "w") as fh:
+        fh.write("\n".join(report) + "\n")
+    print(f"Saved {args.out_dir}/dashprobe-{args.scene}-{stamp}.txt and build-dev/ram-dash-{args.scene}-{stamp}.bin")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=4370)
@@ -885,8 +993,14 @@ def main():
     p.add_argument("--frames", type=int, default=60)
     p.add_argument("--delay", type=int, default=5)
     p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("dashprobe")
+    p.add_argument("--scene", choices=["town", "world"], default="town")
+    p.add_argument("--seconds", type=int, default=20)
+    p.add_argument("--top", type=int, default=15)
+    p.add_argument("--trace-wait", type=float, default=4.0)
+    p.add_argument("--out-dir", default="measurements")
     a = ap.parse_args()
-    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary}[a.cmd](a)
+    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary, "dashprobe": dashprobe}[a.cmd](a)
 
 
 if __name__ == "__main__":

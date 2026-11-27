@@ -1,0 +1,22 @@
+format_version = 5
+id = "ff1.world-map-dash"
+version = "1.0.0"
+name = "World Map Dash"
+author = "FF1OriginsRecomp"
+description = "Lets the party run on the world map with Circle, exactly like the run in towns and dungeons."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "world-map-dash"
+name = "World Map Dash"
+description = "Enabled by default. Hold Circle on the world map to run, the same 2-pixels-per-step run as in towns and dungeons (the world-map code already supports it; the game just never turns it on there). A run only starts or stops where a step begins. Battles, saves and the town run are unchanged. Applies on the next launch."
+group = "Gameplay"
+default_enabled = true
+
+[[plugin]]
+feature = "world-map-dash"
+id = "ff1.world-map-dash"

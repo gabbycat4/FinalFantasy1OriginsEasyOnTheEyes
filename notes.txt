@@ -393,3 +393,19 @@ Critical hit = ONE step (f17854) of GP0 62h colour FFFFFF, E1 semi 1 (additive) 
 gpu.c ff1_crit_skip: 62h/63h, colour exactly FFFFFF, size exactly 240x148 -> not drawn (PSX_FF1_HIDE_CRIT=1;
 log every 20th: 'FF1 hide critical hit flash: N hidden'). Switch "Hide Critical Hit Flash" default ON (flash hidden).
 Any other white flash of exactly that shape (maybe some spells) is hidden too - not seen yet.
+
+## Step 8 measure (user 18:05-18:12, build-dev, tools/ff1_measure.py dashprobe; measurements/dashprobe-*,
+## build-dev/ram-dash-*.bin = git-ignored RAM images, never publish). Run button = Circle (pad 0x2000).
+Town: camera X 0x80191914 walks 1.00 px/step, runs 2.00 with Circle. World map: same camera, 1.00 with or
+without Circle. Movement code (overlay, both resident in town AND on the world map):
+- town mover 0x800D34A0 (task ptr at 0x801376DC): x -= 1; if (byte 0x80083E36 & 1) { x = old - 2; counter++ }.
+- world mover 0x800EE548 (task ptr at 0x80138BB8): same, plus 'if byte 0x800BDF9F == 1' always fast.
+- run flag setter (town only) 0x800D3CD0 at ~0x800D3E18: flag &= ~1; if (pad word 0x800889E0 & 0x2000) and
+  (0x800BE07C & 1) and !(0x800BE07D & 2): flag |= 1. On the world map nothing sets bit 0.
+## Step 8 (Nov 27 ~18:30, Claude): src/ff1_world_map_dash.c + package ff1.world-map-dash (group Gameplay,
+default ON). VBlank plugin: while the world mover's signature words are in RAM, set/clear flag bit 0 from Circle,
+only when the party stands still or the camera is back on the 16-px phase it last stood on (never mid-tile).
+Not a framework patch (mod API psx_mod_read/write_*). Untested: vehicles (ship/canoe/airship) may also run.
+Step 8 try 1 (user 18:20, run34): dash broken in towns AND world map. Cause: pad address mis-computed
+(0x80090000 - 30248 = 0x800889D8, not 0x80088AD8): the plugin read an always-zero word, saw Circle released and
+cleared the flag at every step start. Fixed: held pad word = 0x800889E0 (ram-dash dumps hold 0x2080 = Circle+Left).
