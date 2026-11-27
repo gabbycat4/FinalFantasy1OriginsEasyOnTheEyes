@@ -1,0 +1,186 @@
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-11-27 20:56:04.354000000 +0000
++++ b/runtime/src/gpu.c	2026-11-27 20:56:04.358000000 +0000
+@@ -7949,11 +7949,37 @@
+         gr_ff1_layer_mark(3, (int)pa, (int)pb, (int)(gp0_cmd_buf[2] >> 16), 0);
+     }
+ }
++/* FF1OriginsRecomp patch 0005 (PSX_FF1_CALM_POISON=1): walking while poisoned,
++ * FF1 draws a full-screen flat rect (GP0 62h) of pure green 0x78, blended 50/50
++ * (E1 semi mode 0), for 4 of every 16 steps (measured gpudump-20261127-155257).
++ * That rect is not drawn; with the layer snapshots on, its green goes to the
++ * backend (4 TINT, G) which fades a quarter-strength tint in and out at 240 Hz.
++ * Without layers there is nowhere to fade it, so it is simply left out. */
++static int s_ff1p_on = -1;
++static int ff1_poison_skip(uint8_t op) {
++    if (op != 0x62 && op != 0x63) return 0;
++    if (s_ff1p_on < 0) {
++        const char *e = getenv("PSX_FF1_CALM_POISON");
++        s_ff1p_on = (e && e[0] == '1') ? 1 : 0;
++        if (s_ff1p_on) fprintf(stdout, "psxrecomp: FF1 calm poison flash: on\n");
++    }
++    if (!s_ff1p_on) return 0;
++    const uint32_t col = gp0_cmd_buf[0] & 0xFFFFFFu;
++    const unsigned r = col & 0xFFu, g = (col >> 8) & 0xFFu, b = (col >> 16) & 0xFFu;
++    if (r || b || !g) return 0;
++    int x1, y1, x2, y2;
++    gr_get_draw_area(&x1, &y1, &x2, &y2);
++    const int w = (int)(gp0_cmd_buf[2] & 0xFFFFu), h = (int)(gp0_cmd_buf[2] >> 16);
++    if (w < x2 - x1 + 1 || h < y2 - y1 + 1) return 0;   /* only the whole-screen flash */
++    if (s_ff1l_on == 1 && s_ff1l_in) gr_ff1_layer_mark(4, (int)g, 0, 0, 0);
++    return 1;
++}
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
+     ff1l_note_cmd(opcode);
++    if (ff1_poison_skip(opcode)) return;
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+     if (ws_view_camera_addr || ws_view_manual || g_bg2d_host_size) {
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-11-27 20:56:04.356000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-11-27 21:05:44.635000000 +0000
+@@ -10058,6 +10058,7 @@
+     Ff1Piece  pc[FF1_MAX_PIECES]; int npc, pc_ovf;   /* patch 0004 */
+     Ff1Person pp[FF1_MAX_PEOPLE]; int npp;
+     int people_move, people_lag;
++    int tint; float ta;                          /* patch 0005: poison green (0 none), shown tint 0..1 */
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10068,6 +10069,9 @@
+ static GLint    s_ff1_uL[FF1_MAX_LAYERS], s_ff1_uN, s_ff1_uCls0, s_ff1_uCls1, s_ff1_uShift, s_ff1_uRect;
+ static GLint    s_ff1_uNs, s_ff1_uSr, s_ff1_uSx;                      /* patch 0004 */
+ static int      s_ff1_ppl = -1;
++static GLint    s_ff1_uTint;                                            /* patch 0005 */
++static float    s_ff1_ta = 0.f, s_ff1_tint_g = 120.f, s_ff1_tint_s = -1.f;
++static uint64_t s_ff1_flashes = 0;
+ typedef struct { uint32_t id; int clut, seen, since; float wx, wy, dx, dy, per; } Ff1Track;
+ static Ff1Track s_ff1t[FF1_MAX_TRACKS];
+ static int      s_ff1_nt = 0;
+@@ -10083,6 +10087,8 @@
+     "uniform int u_n; uniform ivec4 u_cls0; uniform ivec2 u_cls1; uniform vec2 u_shift;\n"
+     /* patch 0004: person rects (uv x0,y0,x1,y1) per layer and their shift (uv) */
+     "uniform int u_ns; uniform vec4 u_sr[32]; uniform vec4 u_sx[32];\n"
++    /* patch 0005: x = poison green (0..1), y = how far towards the game's 50/50 flash */
++    "uniform vec2 u_tint;\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
+     "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
+     "void lay(int i, int cls, sampler2D A, sampler2D B, inout vec4 c){\n"
+@@ -10105,6 +10111,7 @@
+     "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
+     "  if (u_n > 4) lay(4, u_cls1.x, L4, L3, c);\n"
+     "  if (u_n > 5) lay(5, u_cls1.y, L5, L4, c);\n"
++    "  if (u_tint.y > 0.0) c.rgb = mix(c.rgb, (c.rgb + vec3(0.0, u_tint.x, 0.0)) * 0.5, u_tint.y);\n"
+     "  o = c; }\n";
+ 
+ static int ff1_env(int *cache, const char *name) {
+@@ -10156,6 +10163,7 @@
+         F->x = a; F->y = b; F->w = c; F->h = d; F->scale = s_hr_scale;
+         F->n = 0; F->cur = -1; F->has_phase = 0; F->overflow = 0; F->state = 1; F->id = ++s_ff1_ids;
+         F->npc = 0; F->pc_ovf = 0; F->npp = 0; F->people_move = 0; F->people_lag = 0;
++        F->tint = 0; F->ta = 0.f;
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10169,6 +10177,8 @@
+     } else if (op == 2) {                            /* MOVE: map moved (a,b) since the last frame; c = sure */
+         F->px = a; F->py = b; F->has_phase = c ? 1 : 0;
+         if (F->cur < 0) F->cur = 1;
++    } else if (op == 4) {                            /* TINT (patch 0005): poison flash, a = green */
++        F->tint = a > 0 ? a : 0;
+     } else if (op == 3) {                            /* PIECE (patch 0004): bbox a=(x0,y0) b=(x1,y1), c = CLUT */
+         if (F->cur != 0 || F->n >= FF1_MAX_LAYERS) return;
+         if (F->npc >= FF1_MAX_PIECES) { F->pc_ovf = 1; return; }
+@@ -10183,7 +10193,7 @@
+  * composite texture. Returns 1 on success. GL state is restored. */
+ /* t = k/4 of the way to the next frame; people = move people by their own
+  * shifts (patch 0004: lag + t * movement), else they stay as drawn. */
+-static int ff1_compose(const Ff1Frame *P, float sx, float sy, float t, int people) {
++static int ff1_compose(const Ff1Frame *P, float sx, float sy, float t, int people, float ta) {
+     const int W = P->w * P->scale, H = P->h * P->scale;
+     if (!s_ff1_prog) {
+         s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
+@@ -10199,6 +10209,7 @@
+             s_ff1_uNs = p_glGetUniformLocation(s_ff1_prog, "u_ns");
+             s_ff1_uSr = p_glGetUniformLocation(s_ff1_prog, "u_sr");
+             s_ff1_uSx = p_glGetUniformLocation(s_ff1_prog, "u_sx");
++            s_ff1_uTint = p_glGetUniformLocation(s_ff1_prog, "u_tint");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+@@ -10270,6 +10281,13 @@
+             }
+         }
+         p_glUniform1i(s_ff1_uNs, ns);
++        if (s_ff1_tint_s < 0.f) {
++            const char *e = getenv("PSX_FF1_CALM_POISON_STRENGTH");
++            s_ff1_tint_s = (e && e[0]) ? (float)atof(e) : 0.10f;
++            if (s_ff1_tint_s < 0.f) s_ff1_tint_s = 0.f;
++            if (s_ff1_tint_s > 1.f) s_ff1_tint_s = 1.f;
++        }
++        p_glUniform2f(s_ff1_uTint, s_ff1_tint_g / 255.f, ta * s_ff1_tint_s);
+         if (ns) { p_glUniform4fv(s_ff1_uSr, ns, sr); p_glUniform4fv(s_ff1_uSx, ns, sxv); }
+     }
+     /* Rendering INTO a texture: window row 0 is texel row 0 (bottom-up), while
+@@ -10427,6 +10445,15 @@
+     Ff1Frame *P = (s_ff1_last >= 0 && s_ff1f[s_ff1_last].state == 2) ? &s_ff1f[s_ff1_last] : NULL;
+     if (P && P != F) P->state = 2;
+     s_ff1_last = (int)(F - s_ff1f);
++    /* patch 0005: the poison tint rises over 3 steps and falls over 4 (the game
++     * flashes 4 on / 12 off); in-betweens interpolate it, so it fades at 240 Hz. */
++    if (F->tint) { s_ff1_tint_g = (float)F->tint; s_ff1_flashes++; }
++    {
++        const float tg = F->tint ? 1.f : 0.f;
++        if (tg > s_ff1_ta) { s_ff1_ta += 1.f / 3.f; if (s_ff1_ta > tg) s_ff1_ta = tg; }
++        else if (tg < s_ff1_ta) { s_ff1_ta -= 0.25f; if (s_ff1_ta < tg) s_ff1_ta = tg; }
++        F->ta = s_ff1_ta;
++    }
+     int why = 0;
+     if (!P || P == F)                     why = 1;
+     else if (P->id + 1 != F->id)          why = 2;
+@@ -10448,7 +10475,7 @@
+     }
+     *dx = F->px;
+     *dy = F->py;
+-    if (!*dx && !*dy && !(ppl && P->people_move)) { s_ff1st.zero++; return F; }
++    if (!*dx && !*dy && !(ppl && P->people_move) && P->ta == 0.f && F->ta == 0.f) { s_ff1st.zero++; return F; }
+     if (!*dx && !*dy) s_ff1ps.still_pairs++;
+     s_ff1st.pairs++;
+     *pair_prev = P;
+@@ -10538,7 +10565,8 @@
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+                 if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f,
+-                                 (float)k / 4.0f, ff1_people_on())) break;
++                                 (float)k / 4.0f, ff1_people_on(),
++                                 ff1_prev->ta + (ff1_cur->ta - ff1_prev->ta) * (float)k / 4.0f)) break;
+                 p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+                 glDisable(GL_SCISSOR_TEST);
+                 glViewport(0, 0, ww, wh);
+@@ -10567,6 +10595,9 @@
+                     (unsigned long long)s_ff1st.gap, (unsigned long long)s_ff1st.ovf,
+                     (unsigned long long)s_ff1st.nophase, (unsigned long long)s_ff1st.notmap,
+                     (unsigned long long)s_ff1st.size);
++            if (s_ff1_flashes)
++                fprintf(stdout, "psxrecomp: FF1 calm poison flash: %llu flash steps, strength %.2f\n",
++                        (unsigned long long)s_ff1_flashes, (double)s_ff1_tint_s);
+             if (s_ff1_ppl == 1)
+                 fprintf(stdout, "psxrecomp: FF1 people: now %d people, %d tracked; frames gliding %llu, still-map "
+                         "pairs %llu, real frames composed %llu, resets %llu, rect overflow %llu, piece overflow %llu\n",
+@@ -10580,9 +10611,10 @@
+      * shown composed with that trail, so every 4th picture matches the
+      * in-betweens around it. */
+     int ff1_real_comp = 0;
+-    if (ff1_cur && ff1_cur->state == 2 && ff1_cur->people_lag && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
+-        ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry && ff1_people_on() &&
+-        ff1_compose(ff1_cur, 0.f, 0.f, 0.f, 1)) { ff1_real_comp = 1; s_ff1ps.real_comp++; }
++    if (ff1_cur && ff1_cur->state == 2 && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
++        ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry &&
++        ((ff1_cur->people_lag && ff1_people_on()) || ff1_cur->ta > 0.f) &&
++        ff1_compose(ff1_cur, 0.f, 0.f, 0.f, ff1_people_on(), ff1_cur->ta)) { ff1_real_comp = 1; s_ff1ps.real_comp++; }
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);
+     glViewport(0, 0, ww, wh);

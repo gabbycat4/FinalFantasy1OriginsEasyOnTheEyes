@@ -11,6 +11,10 @@
  * steps (patch 0004, PSX_FF1_PEOPLE=1). Needs Smooth Motion; without it,
  * nothing changes.
  *
+ * Calm Poison Flash: the full-screen green flash while walking poisoned is
+ * replaced by a quarter-strength tint that fades in and out (patch 0005,
+ * PSX_FF1_CALM_POISON=1). Without Smooth Motion the flash is simply left out.
+ *
  * Activation runs once per launch, after the launcher commits the mod plan and
  * before the renderer, the render thread and the present thread start, so
  * setting the runtime's own switches here is enough. setenv(..., 0) never
@@ -49,9 +53,24 @@ static void ff1_smooth_people_activate(void) {
     fprintf(stdout, "psxrecomp: Smooth People is on\n");
 }
 
+static void ff1_calm_poison_activate(void) {
+    ff1_default("PSX_FF1_CALM_POISON", "1");
+    fprintf(stdout, "psxrecomp: Calm Poison Flash is on\n");
+}
+
+static void ff1_hide_poison_activate(void) {
+    ff1_default("PSX_FF1_CALM_POISON", "1");
+    ff1_default("PSX_FF1_CALM_POISON_STRENGTH", "0");
+    fprintf(stdout, "psxrecomp: Hide Poison Flash is on\n");
+}
+
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
     (void)psx_mod_register_activation_plugin("ff1.smooth-motion",
                                              ff1_smooth_motion_activate);
     (void)psx_mod_register_activation_plugin("ff1.smooth-people",
                                              ff1_smooth_people_activate);
+    (void)psx_mod_register_activation_plugin("ff1.calm-poison",
+                                             ff1_calm_poison_activate);
+    (void)psx_mod_register_activation_plugin("ff1.hide-poison",
+                                             ff1_hide_poison_activate);
 }

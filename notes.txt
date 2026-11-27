@@ -366,3 +366,23 @@ gitignored); GLSL not compiled here. Limit: 4x internal = quarter-pixel steps, s
 moves one internal pixel about every 6 pictures.
 Step 5.4 RESULT (user, run26, ~2 min): 'seemed decent'. 980 frames gliding, 558 still-map pairs, rect/piece
 overflow 0, producer waits 0, queue high 12/16 (was 9: watch if more pictures are added). Resets follow cuts.
+
+## Step 6.1 measure (user 15:50-15:53, build-dev)
+gpudump-20261127-155045 = BATTLE START (not poison): world map redrawn as 239 one-line GP0 2Ch quads, every
+other line's U sliding sideways more each step (120 -> 250: striped tearing) + full-screen GP0 62h (E1 semi 1,
+additive) grey 78 -> FF over 28 steps (white-out), then 62h alone FF -> 00 over 16 steps (white to black).
+gpudump-20261127-155257 = POISON WALKING (town): full-screen GP0 62h colour 0x007800 (pure green 0x78), E1 semi
+mode 0 (50/50 average = darkens + greens everything), after people/map, before the 4 border rects; 4 steps on,
+12 off (= once per 16-px tile, 3.75/s). Being full-screen, it also made every in-between of those steps show the
+map unshifted (a hitch per flash).
+
+## Step 6.1 (Nov 27 ~16:10, Claude): patches/0005-ff1-calm-poison-flash.patch + switch "Calm Poison Flash"
+gpu.c ff1_poison_skip: 62h/63h, R=B=0, G>0, covering the whole draw area -> not drawn; with layers on sends
+gr_ff1_layer_mark(4 TINT, G). GL: F->tint; at present the shown tint ta rises 1/3 per step, falls 1/4 (envelope
+0,.33,.67,1,1,.75,.5,.25,0), in-betweens interpolate it (240 Hz fade); compose shader: c = mix(c, (c + green)/2,
+ta * strength), strength 0.25 (env PSX_FF1_CALM_POISON_STRENGTH 0..1 for tests; 1 = the game's look at peak).
+In-betweens also run on still-map steps while a tint is fading; real frames with ta > 0 are shown composed.
+Env PSX_FF1_CALM_POISON=1 (plugin ff1.calm-poison, default On). Log: 'FF1 calm poison flash: N flash steps'.
+Syntax-checked -Wall (gpu.c, gpu_gl_renderer.c); GLSL not compiled here.
+Step 6.1 RESULT (user 16:05, run28/run29): works; user picked strength 0.1 -> default now 0.10. New switch "Hide
+Poison Flash Completely" (default Off, plugin ff1.hide-poison: CALM_POISON=1 + STRENGTH=0 = no flash, no tint).

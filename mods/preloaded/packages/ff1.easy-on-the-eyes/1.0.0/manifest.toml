@@ -31,3 +31,25 @@ default_enabled = true
 [[plugin]]
 feature = "smooth-people"
 id = "ff1.smooth-people"
+
+[[feature]]
+id = "calm-poison-flash"
+name = "Calm Poison Flash"
+description = "Enabled by default. Walking while poisoned, the game darkens the whole screen to green for a moment on every tile, hard on and hard off. With this on, that flash becomes a faint green tint (one tenth of the game's strength) that fades in and out smoothly, and scrolling stays smooth during it. Without Smooth Motion the flash is left out completely. The poison damage and sound are unchanged. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "calm-poison-flash"
+id = "ff1.calm-poison"
+
+[[feature]]
+id = "hide-poison-flash"
+name = "Hide Poison Flash Completely"
+description = "Disabled by default. With this on, walking while poisoned shows no flash or tint at all (works with or without Calm Poison Flash). The poison damage and sound are unchanged. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = false
+
+[[plugin]]
+feature = "hide-poison-flash"
+id = "ff1.hide-poison"

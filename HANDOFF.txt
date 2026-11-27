@@ -13,7 +13,7 @@ WHO / HOW WE WORK
 - User works night shifts; limited data, so keep chats efficient.
 
 PROJECT
-- ~/Projects/FF1OriginsRecomp, framework in psxrecomp/ (submodule, our patches in patches/0001-0004).
+- ~/Projects/FF1OriginsRecomp, framework in psxrecomp/ (submodule, our patches in patches/0001-0005).
 - Disc: ~/Projects/FF1Origins-disc/ (v1.0 release despite "v1.1" name). FF1 boots directly via game.toml
   [game] exe = "disc/FF1/START.UP" (patch 0001).
 - Builds: build-release (play/AppImage):  cmake --build build-release
@@ -38,8 +38,9 @@ DONE
   See notes.txt Step 5.4. Townspeople walk 1 px / 6 steps; now glide 1/6 px per step.
 
 NEXT (agreed order)
-1. Longer look at Smooth People (roofs, edges, dungeons); present queue high was 12/16.
-2. Step 6 (below).
+1. Step 6.1 Calm Poison Flash done (default 0.10 + Hide switch); rebuild once, check, commit.
+2. Step 6.2 battle-start flash: measured (notes Step 6.1 measure): striped line slide + white-out + fade to black.
+3. Longer look at Smooth People (roofs, edges, dungeons); present queue high was 12/16.
 3. Step 6: flashes and shake, presentation only, each its own switch: poison-while-walking flash FIRST,
    then battle-start and spell flashes, then screen shake.
 Later: Step 7 clean non-blurry picture; Step 8 world-map dash (same speed as town running, which felt
