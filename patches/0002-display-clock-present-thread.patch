@@ -1,0 +1,435 @@
+diff -ruN a/runtime/include/present_thread.h b/runtime/include/present_thread.h
+--- a/runtime/include/present_thread.h	2026-11-27 08:19:04.907000000 +0000
++++ b/runtime/include/present_thread.h	2026-11-27 08:19:04.909000000 +0000
+@@ -76,6 +76,9 @@
+     int      slots, queued_high;
+ } PtStats;
+ void pt_get_stats(PtStats *out);
++/* Display clock (FF1OriginsRecomp patch 0002): the panel refresh in Hz, used to
++ * pace presents on a fixed grid when the swap does not wait for the display. */
++void pt_set_refresh_hint_hz(double hz);
+ 
+ #ifdef __cplusplus
+ }
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-11-27 08:19:04.896000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-11-27 08:26:15.327000000 +0000
+@@ -9290,6 +9290,44 @@
+ #define PT_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+ #define PT_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
+ static int           s_pt_want = 0, s_pt_slots = 3;
++/* FF1OriginsRecomp patch 0002: while the present thread runs, the composing
++ * context is current WITHOUT the window (surfaceless): EGL (Wayland) refuses a
++ * window surface current on two threads, and the composer draws only into
++ * offscreen slots then. */
++static int s_pt_surfaceless = 0;
++/* SDL 3.4 on Wayland turns SDL_GL_MakeCurrent(NULL, ctx) into "release the
++ * context" (Wayland_GLES_MakeCurrent passes NULL, NULL) while reporting
++ * success, so surfaceless goes straight to EGL (EGL_KHR_surfaceless_context).
++ * ctx NULL releases. 0 on success, -1 when EGL is not in use or refuses. */
++static int gl_egl_make_current_surfaceless(SDL_GLContext ctx) {
++#if defined(PSX_SDL3)
++    typedef unsigned int (*PFN_mk)(void *, void *, void *, void *);
++    typedef unsigned int (*PFN_bind)(unsigned int);
++    static PFN_mk mk = NULL;
++    static PFN_bind bind = NULL;
++    SDL_EGLDisplay dpy = SDL_EGL_GetCurrentDisplay();
++    if (!dpy) return -1;
++    if (!mk) {
++        mk = (PFN_mk)SDL_EGL_GetProcAddress("eglMakeCurrent");
++        bind = (PFN_bind)SDL_EGL_GetProcAddress("eglBindAPI");
++    }
++    if (!mk) return -1;
++    /* Keep SDL's per-thread "current" record at nothing: its MakeCurrent skips
++     * calls it believes are already current, and it never sees these. */
++    if (ctx) SDL_GL_MakeCurrent(s_win, NULL);
++    if (ctx && bind) bind(0x30A2 /* EGL_OPENGL_API */);
++    return mk(dpy, NULL, NULL, (void *)ctx) ? 0 : -1;
++#else
++    (void)ctx;
++    return -1;
++#endif
++}
++/* Make the composing context current (ctx) or release it (NULL). */
++static void gl_composer_make_current(SDL_GLContext ctx) {
++    if (s_pt_surfaceless) (void)gl_egl_make_current_surfaceless(ctx);
++    else SDL_GL_MakeCurrent(s_win, ctx);
++}
++
+ static GLenum        s_pt_format = GL_RGBA8;   /* the window's: no alpha -> GL_RGB8 */
+ static SDL_GLContext s_pt_ctx = NULL;
+ static GLuint        s_pts_tex[PT_MAX_SLOTS], s_pts_rb[PT_MAX_SLOTS], s_pts_fbo[PT_MAX_SLOTS];
+@@ -9345,7 +9383,10 @@
+ static int pt_cb_ctx(void *user, int current) {
+     (void)user;
+     if (current) {
+-        if (SDL_GL_MakeCurrent(s_win, s_pt_ctx) != 0) return 0;
++        if (SDL_GL_MakeCurrent(s_win, s_pt_ctx) != 0) {
++            fprintf(stdout, "psxrecomp: present thread: window context refused (%s)\n", SDL_GetError());
++            return 0;
++        }
+         s_ptp_interval_gen = -1;
+         return 1;
+     }
+@@ -9488,7 +9529,17 @@
+         return 0;
+     }
+     SDL_GL_MakeCurrent(s_win, NULL);   /* creation made it current here */
+-    SDL_GL_MakeCurrent(s_win, s_ctx);
++    {
++        const char *e = getenv("PSX_PRESENT_THREAD_SURFACELESS");
++        if (!(e && e[0] == '0') && gl_egl_make_current_surfaceless(s_ctx) == 0) {
++            s_pt_surfaceless = 1;
++            fprintf(stdout, "psxrecomp: present thread: composing context surfaceless\n");
++        } else {
++            if (!(e && e[0] == '0'))
++                fprintf(stdout, "psxrecomp: present thread: surfaceless context refused (EGL)\n");
++            SDL_GL_MakeCurrent(s_win, s_ctx);
++        }
++    }
+     memset(s_pts_fbo, 0, sizeof s_pts_fbo);
+     memset(s_ptp_fbo, 0, sizeof s_ptp_fbo);
+     PtConfig c = { s_pt_slots, pt_cb_ctx, pt_cb_present, pt_cb_dispose, NULL };
+@@ -9496,6 +9547,7 @@
+         fprintf(stdout, "psxrecomp: present thread: start failed; swaps stay on the render thread\n");
+         SDL_GL_DeleteContext(s_pt_ctx);
+         s_pt_ctx = NULL;
++        s_pt_surfaceless = 0;
+         SDL_GL_MakeCurrent(s_win, s_ctx);
+         return 0;
+     }
+@@ -9510,6 +9562,7 @@
+     glFlush();
+     pt_stop();
+     s_pt_on = 0;
++    s_pt_surfaceless = 0;
+     for (int i = 0; i < PT_MAX_SLOTS; i++) {
+         if (s_pts_fbo[i]) {
+             p_glDeleteFramebuffers(1, &s_pts_fbo[i]);
+@@ -11694,10 +11747,10 @@
+ static void gl_rth_ctx(void *user, int current) {
+     (void)user;
+     if (current) {
+-        SDL_GL_MakeCurrent(s_win, s_ctx);
++        gl_composer_make_current(s_ctx);
+     } else {
+         glFlush();
+-        SDL_GL_MakeCurrent(s_win, NULL);
++        gl_composer_make_current(NULL);
+         if (rt_on_render_thread() && s_rthf_open) s_rthf_taint = 1;
+     }
+ }
+diff -ruN a/runtime/src/main.cpp b/runtime/src/main.cpp
+--- a/runtime/src/main.cpp	2026-11-27 08:19:04.913000000 +0000
++++ b/runtime/src/main.cpp	2026-11-27 08:19:04.866000000 +0000
+@@ -35,6 +35,7 @@
+ #include "source_stateio_identity.h"
+ #include "bios_hle.h"
+ #include "native_bios_boot.h"
++#include "present_thread.h"
+ #include "native_bios_services.h"
+ #include "psx_native_idle_wait.h"
+ #include "bios_hle_plan.h"
+@@ -3992,6 +3993,7 @@
+ 
+     g_host_refresh_display_idx = disp_idx;
+     g_host_refresh_hz = host_hz;
++    pt_set_refresh_hint_hz(host_hz);   /* FF1OriginsRecomp patch 0002: display clock grid */
+     if (display_changed || refresh_changed)
+         gl_renderer_invalidate_display_rate();
+     g_frame_period_ms = g_guest_frame_period_ms;
+@@ -11009,8 +11011,31 @@
+         uint64_t perf_start = runtime_perf_section_begin();
+         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
+             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
++            /* FF1OriginsRecomp patch 0002: PSX_FRAME_WORK_LOG=file -> one line per
++             * guest frame: emulation-thread work since the previous pacer wait
++             * ended (the game step's host cost, excluding the wait) and the wait. */
++            static FILE *s_work_log = NULL;
++            static int s_work_log_init = 0;
++            static uint64_t s_work_prev_end = 0, s_work_t0 = 0;
++            if (!s_work_log_init) {
++                s_work_log_init = 1;
++                const char *wl = getenv("PSX_FRAME_WORK_LOG");
++                if (wl && wl[0] && (s_work_log = fopen(wl, "w")) != NULL) {
++                    setvbuf(s_work_log, NULL, _IOLBF, 0);
++                    fprintf(s_work_log, "t_us,work_ms,wait_ms\n");
++                }
++                s_work_t0 = dyn_t0;
++            }
+             frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
++            if (s_work_log) {
++                const double f = (double)SDL_GetPerformanceFrequency();
++                const uint64_t end = dyn_t0 + waited;
++                if (s_work_prev_end)
++                    fprintf(s_work_log, "%.1f,%.3f,%.3f\n", (double)(dyn_t0 - s_work_t0) * 1e6 / f,
++                            (double)(dyn_t0 - s_work_prev_end) * 1e3 / f, (double)waited * 1e3 / f);
++                s_work_prev_end = end;
++            }
+             if (g_dynres.active) g_dynres.pacer_ticks += waited;
+             g_frame_report_wait_ticks += waited;
+         }
+diff -ruN a/runtime/src/present_thread.c b/runtime/src/present_thread.c
+--- a/runtime/src/present_thread.c	2026-11-27 08:19:04.878000000 +0000
++++ b/runtime/src/present_thread.c	2026-11-27 08:19:04.880000000 +0000
+@@ -6,6 +6,8 @@
+ 
+ #include "present_thread.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #ifdef _WIN32
+@@ -19,6 +21,9 @@
+ static void cnd_init(pt_cond *c) { InitializeConditionVariable(c); }
+ static void cnd_wait(pt_cond *c, pt_mutex *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+ static void cnd_bcast(pt_cond *c) { WakeAllConditionVariable(c); }
++static void cnd_wait_ns(pt_cond *c, pt_mutex *m, uint64_t ns) {
++    DWORD ms = (DWORD)(ns / 1000000ull); SleepConditionVariableSRW(c, m, ms ? ms : 1, 0);
++}
+ static uint64_t now_ns(void) {
+     LARGE_INTEGER f, t;
+     QueryPerformanceFrequency(&f);
+@@ -45,6 +50,14 @@
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+ }
++static void cnd_wait_ns(pt_cond *c, pt_mutex *m, uint64_t ns) {
++    /* pthread_cond_timedwait uses CLOCK_REALTIME by default */
++    struct timespec ts;
++    clock_gettime(CLOCK_REALTIME, &ts);
++    uint64_t t = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + ns;
++    ts.tv_sec = (time_t)(t / 1000000000ull); ts.tv_nsec = (long)(t % 1000000000ull);
++    pthread_cond_timedwait(c, m, &ts);
++}
+ typedef pthread_t pt_thread;
+ #endif
+ 
+@@ -63,9 +76,142 @@
+     int      q_head, q_len;
+     int      current;
+     PtStats  st;
++    /* Display clock (PSX_DISPLAY_CLOCK=1, FF1OriginsRecomp patch 0002): the
++     * present loop runs once per display refresh and shows the newest queued
++     * frame whose nominal time has come, otherwise the frame on screen again. */
++    int      dc_on;
++    uint64_t dc_period_ns, dc_delay_ns, dc_refresh_ns, dc_hint_ns;
++    uint64_t submit_ns[PT_MAX_SLOTS], nominal_ns[PT_MAX_SLOTS], seq[PT_MAX_SLOTS];
++    uint64_t submit_seq, last_nominal_ns, last_submit_ns;
++    FILE    *dc_log;
+ } P;
+ static int s_pt_inited = 0;
+ 
++/* --- Display clock -------------------------------------------------------
++ * Nominal time of frame k: the previous frame's nominal time plus the guest
++ * period times the number of periods between their submissions (rounded, at
++ * least 1). A producer later than nominal + delay - refresh (it would miss its
++ * slot), or earlier than nominal - period, resyncs nominal to its submission.
++ * A frame is shown from the first refresh at or after nominal + delay, so the
++ * submission jitter of the producer never reaches the screen. Called with the
++ * mutex held. */
++static void dc_assign_nominal(int slot) {
++    const uint64_t s = P.submit_ns[slot];
++    uint64_t nom;
++    if (!P.last_nominal_ns) {
++        nom = s;
++    } else {
++        const uint64_t gap = s > P.last_submit_ns ? s - P.last_submit_ns : 0;
++        uint64_t k = (gap + P.dc_period_ns / 2) / P.dc_period_ns;
++        if (k < 1) k = 1;
++        nom = P.last_nominal_ns + k * P.dc_period_ns;
++        if (s + P.dc_refresh_ns > nom + P.dc_delay_ns || s + P.dc_period_ns < nom)
++            nom = s;   /* resync */
++    }
++    P.nominal_ns[slot] = nom;
++    P.last_nominal_ns = nom;
++    P.last_submit_ns = s;
++}
++
++static void *present_loop_dc(void) {
++    int shown = -1, prev_blocked = 0;
++    uint64_t shown_seq = 0, last_swap = 0, grid_next = 0, t_start = now_ns();
++    for (;;) {
++        /* Nothing on screen yet: wait for a first frame. */
++        while (shown < 0 && !P.q_len && !P.stop) cnd_wait(&P.cv, &P.mtx);
++        if (P.stop && !P.q_len) break;
++        uint64_t now = now_ns();
++        /* Pick the newest queued frame that is due by the next refresh. */
++        int pick = -1, dropped = 0;
++        while (P.q_len) {
++            const int s = P.queue[P.q_head];
++            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns && pick >= 0) break;
++            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns && shown >= 0) break;
++            if (P.nominal_ns[s] + P.dc_delay_ns > now + P.dc_refresh_ns) {
++                /* first frame not due yet: sleep until it is */
++                cnd_wait_ns(&P.cv, &P.mtx, P.nominal_ns[s] + P.dc_delay_ns - now - P.dc_refresh_ns);
++                now = now_ns();
++                if (P.stop) break;
++                continue;
++            }
++            P.q_head = (P.q_head + 1) % PT_MAX_SLOTS;
++            P.q_len--;
++            if (pick >= 0) {   /* an older due frame we never show */
++                if (P.ready[pick] && P.cfg.dispose) P.cfg.dispose(P.cfg.user, P.ready[pick]);
++                P.ready[pick] = NULL;
++                P.state[pick] = S_FREE;
++                dropped++;
++            }
++            pick = s;
++        }
++        if (P.stop && shown < 0 && pick < 0) break;
++        void *ready = NULL;
++        int is_new = 0;
++        if (pick >= 0) {
++            if (shown >= 0 && shown != pick) P.state[shown] = S_FREE;
++            shown = pick;
++            shown_seq = P.seq[pick];
++            P.state[shown] = S_PRESENTING;
++            ready = P.ready[shown];
++            P.ready[shown] = NULL;
++            is_new = 1;
++            cnd_bcast(&P.cv);
++        }
++        if (shown < 0) continue;
++        const uint64_t lateness = is_new && now + P.dc_refresh_ns > P.nominal_ns[shown] + P.dc_delay_ns
++            ? now + P.dc_refresh_ns - (P.nominal_ns[shown] + P.dc_delay_ns) : 0;
++        const int slot = shown;
++        mtx_unlock(&P.mtx);
++        const uint64_t t0 = now_ns();
++        void *done = P.cfg.present(P.cfg.user, slot, ready);
++        const uint64_t t1 = now_ns();
++        /* A swap that waited >= 1 ms waited for the display: the display paces
++         * us. One that did not (no vsync on this path, e.g. XWayland) must not
++         * set the pace by its own timing: follow a fixed grid at the panel's
++         * reported refresh instead. */
++        const int blocked = t1 - t0 >= 1000000ull;
++        if (!blocked) {
++            const uint64_t R = P.dc_hint_ns ? P.dc_hint_ns : 4170000ull;
++            if (!grid_next || grid_next + R < t1 || grid_next > t1 + 2 * R) grid_next = t1 + R;
++            else grid_next += R;
++            if (grid_next > t1) {
++#ifdef _WIN32
++                Sleep((DWORD)((grid_next - t1) / 1000000ull));
++#else
++                struct timespec ts = { 0, (long)(grid_next - t1) };
++                nanosleep(&ts, NULL);
++#endif
++            }
++            P.dc_refresh_ns = R;
++        } else {
++            grid_next = 0;
++        }
++        const uint64_t t2 = now_ns();
++        if (P.dc_log)
++            fprintf(P.dc_log, "%.1f,%llu,%d,%d,%.3f,%.3f\n", (t2 - t_start) / 1000.0,
++                    (unsigned long long)shown_seq, is_new, dropped, (t1 - t0) / 1e6, lateness / 1e6);
++        /* Refresh estimate: smoothed time between two consecutive blocking
++         * swaps, kept within 20% of the panel's reported refresh. */
++        if (blocked && prev_blocked && last_swap && t2 > last_swap) {
++            const uint64_t g = t2 - last_swap;
++            const uint64_t h = P.dc_hint_ns ? P.dc_hint_ns : g;
++            if (g > h * 8 / 10 && g < h * 12 / 10)
++                P.dc_refresh_ns = (P.dc_refresh_ns * 15 + g) / 16;
++        }
++        prev_blocked = blocked;
++        last_swap = t2;
++        mtx_lock(&P.mtx);
++        P.st.presents++;
++        P.st.present_ns += t1 - t0;
++        if (t1 - t0 > P.st.present_max_ns) P.st.present_max_ns = t1 - t0;
++        if (P.done[slot] && P.cfg.dispose) P.cfg.dispose(P.cfg.user, P.done[slot]);
++        P.done[slot] = done;
++        cnd_bcast(&P.cv);
++    }
++    if (shown >= 0) P.state[shown] = S_FREE;
++    return NULL;
++}
++
+ static void *present_loop(void) {
+     int ok = P.cfg.ctx(P.cfg.user, 1);
+     mtx_lock(&P.mtx);
+@@ -73,6 +219,10 @@
+     P.init_ok = ok;
+     cnd_bcast(&P.cv);
+     if (!ok) { mtx_unlock(&P.mtx); return NULL; }
++    if (P.dc_on) {
++        present_loop_dc();
++        goto finish;
++    }
+     for (;;) {
+         while (!P.q_len && !P.stop) cnd_wait(&P.cv, &P.mtx);
+         if (!P.q_len) break;                 /* stop with nothing queued */
+@@ -94,6 +244,7 @@
+         P.state[slot] = S_FREE;
+         cnd_bcast(&P.cv);
+     }
++finish:
+     /* Tokens nobody will collect any more. */
+     for (int i = 0; i < P.cfg.slots; i++) {
+         if (P.done[i] && P.cfg.dispose) P.cfg.dispose(P.cfg.user, P.done[i]);
+@@ -125,6 +276,30 @@
+     P.current = 0;
+     P.state[0] = S_COMPOSING;
+     memset(&P.st, 0, sizeof P.st);
++    {
++        const char *e = getenv("PSX_DISPLAY_CLOCK");
++        P.dc_on = e && e[0] == '1';
++        const char *pe = getenv("PSX_DISPLAY_CLOCK_PERIOD_US");
++        const double per_us = pe && atof(pe) > 1000.0 ? atof(pe) : 1000000.0 / (60000.0 / 1001.0);
++        P.dc_period_ns = (uint64_t)(per_us * 1000.0);
++        const char *de = getenv("PSX_DISPLAY_CLOCK_DELAY_PERIODS");
++        const double dper = de && atof(de) > 0.0 ? atof(de) : 1.5;
++        P.dc_delay_ns = (uint64_t)(dper * (double)P.dc_period_ns);
++        P.dc_refresh_ns = P.dc_hint_ns ? P.dc_hint_ns : 4170000ull;   /* refined from blocking swaps */
++        P.submit_seq = P.last_nominal_ns = P.last_submit_ns = 0;
++        if (P.dc_log) { fclose(P.dc_log); P.dc_log = NULL; }
++        const char *lg = getenv("PSX_PRESENT_LOG");
++        if (P.dc_on && lg && lg[0]) {
++            P.dc_log = fopen(lg, "w");
++            if (P.dc_log) {
++                setvbuf(P.dc_log, NULL, _IOLBF, 0);
++                fprintf(P.dc_log, "t_us,frame_seq,new,dropped,present_ms,late_ms\n");
++            }
++        }
++        if (P.dc_on)
++            fprintf(stdout, "psxrecomp: present thread DISPLAY CLOCK on (period %.4f ms, delay %.2f periods%s)\n",
++                    per_us / 1000.0, dper, P.dc_log ? ", logging" : "");
++    }
+     P.st.slots = cfg->slots;
+     mtx_unlock(&P.mtx);
+     int ok;
+@@ -172,6 +347,7 @@
+     pthread_join(P.thread, NULL);
+ #endif
+     P.running = 0;
++    if (P.dc_log) { fclose(P.dc_log); P.dc_log = NULL; }
+ }
+ 
+ int pt_running(void) { return P.running; }
+@@ -198,6 +374,9 @@
+     const int cur = P.current;
+     P.ready[cur] = ready;
+     P.state[cur] = S_QUEUED;
++    P.submit_ns[cur] = now_ns();
++    P.seq[cur] = ++P.submit_seq;
++    if (P.dc_on) dc_assign_nominal(cur);
+     P.queue[(P.q_head + P.q_len) % PT_MAX_SLOTS] = cur;
+     P.q_len++;
+     P.st.submits++;
+@@ -242,6 +421,14 @@
+     mtx_unlock(&P.mtx);
+ }
+ 
++void pt_set_refresh_hint_hz(double hz) {
++    if (!s_pt_inited) { mtx_init(&P.mtx); cnd_init(&P.cv); s_pt_inited = 1; }
++    mtx_lock(&P.mtx);
++    P.dc_hint_ns = hz > 20.0 && hz < 1000.0 ? (uint64_t)(1e9 / hz) : 0;
++    if (P.dc_hint_ns) P.dc_refresh_ns = P.dc_hint_ns;
++    mtx_unlock(&P.mtx);
++}
++
+ void pt_get_stats(PtStats *out) {
+     if (!out) return;
+     if (!s_pt_inited) { memset(out, 0, sizeof *out); return; }

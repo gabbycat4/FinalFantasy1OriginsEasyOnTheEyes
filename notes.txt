@@ -93,3 +93,110 @@ Pacing today: 'host panel 239.8 Hz does not match guest cadence; keeping 59.94 H
 Renderer: OpenGL, internal resolution 4x, supersampling 4x (antialiasing on, texture filter nearest).
 Framework frame trace (docs/FRAME_TRACE.md, PSX_FRAME_TRACE) is for stereo/VR frames only -> Step 4 needs our
 own per-picture log (as in the plan).
+
+## Pause (Nov 26 06:26): user committed. RESUME HERE (Step 4, measure before changing):
+1. Read runtime presentation (main.cpp present loop, RENDER_THREAD.md, HOST_GPU_DRAW.md) to find where each
+   picture is presented + where a game step (VBlank) ends -> add an opt-in per-picture log (env FF1_FRAME_LOG=file):
+   time, game step no., scene, camera x/y from RAM, GPU command count, game-step ms, draw ms. Prefer a mod/plugin
+   (docs/MOD_PACKAGES.md VBlank callback) over editing the framework; second choice: patches/0002-*.patch.
+2. Find FF1's camera / party position in RAM (record + RAM diff while walking on the world map).
+3. Fixed route: Cornelia town, world map (straight, diagonal, turn), a dungeon floor, one battle.
+4. Questions: 60 or 30 steps/s? even or stop-go camera? game step < 4.17 ms on Ryzen 7 2700 / RX 6600?
+   then poison-walk flash (phone video + log). Ask the user how town running felt (dash speed reuse).
+
+## Nov 27 02:20: user: town running felt normal; the same speed is fine for the world-map dash.
+
+## Step 4 prep (Nov 27, Claude): framework facts
+- ALL temporal in-between paths are retired: psx_mod_set_frame_interpolation*() and psx_mod_render_pass_plan()
+  return 0 (main.cpp ~1957, render_pass.c ~550). FRAME_GENERATION.md replacement = 3D scene metadata (Ape pilot).
+  => 240 Hz in-betweens need our own presenter patch (like the WotES engine fork). Step 5 is the hard part.
+- Debug server (PSX_DEBUG_SERVER=1, 127.0.0.1:4370, docs/TCP_COMMANDS.md): read_ram (whole 2 MB), history,
+  frame_timeseries (pad per frame, active-low), get_frame (display x/y per frame), gp1_dump (every GP1 write,
+  ~15 min), gpu_frame_dump (every GP0 command of a frame with issuing func/ra!), frame_wall_ring (guest frame
+  wall stamps), host_span_ring ('frame_present' spans = present timing). No code change needed for Step 4.
+- tools/ff1_measure.py findcam: RAM 4x/s + pad per frame -> camera X/Y candidates; GP1(05h) flips -> 60 or 30/s.
+  Tested against a fake server (found the planted camera + a 30/s flip rate). RAM is never saved to disk.
+Step 4a try 1 (user, 02:30): script died at once: 'debug server closed the connection'. Cause: the server answers
+ONE request per TCP connection (debug_server.c io_thread_main closes after each reply). Fixed: connect per command.
+Step 4a try 2 (02:36): 82 RAM samples but frames 0..0: RELEASE builds (PSX_NO_DEBUG_TOOLS) never call
+debug_server_record_frame -> no frame history/pad/display, s_frame_count stays 0 (gp1 entries all frame 0).
+Fix: a separate measuring build build-dev with --cmake-extra=-DPSX_DEBUG_TOOLS=ON (rebuild --no-pgo forces OFF
+first; the user extra comes later and wins). build-release stays for play/AppImage; timing (Step 4b) can use the
+always-on frame_wall_ring/host_span_ring on release. Always-on display ring (display_ring_get frame->PNG) = real
+shown pictures per frame: use for the poison flash. Script now refuses a release build with a clear message.
+
+## Step 4a result (build-dev, measurements/findcam-20261127-024112.*, user 02:41; a battle in the middle):
+frames 3061..5743, 151 RAM samples; segments R6 L5 D15 U3 S104.
+- World-map camera/party position in PIXELS: X = 0x80191914 (halfword, +1.00 px/frame walking right, 2080->2064),
+  Y = 0x80191918 (halfword, +0.95 px/frame walking down, 2240->2258). 16-px tiles: X/16 = tile 130, Y/16 = 140.
+  World 256x256 tiles = 4096 px -> differences taken mod 4096.
+- Tile coordinate bytes: 0x80083E58 / 0x800BDF98 / 0x80084B59 (+1/16 per frame = one per 16-px tile).
+- Picture flips (GP1 05h display start): 1 frame between flips 2543 times => FF1 makes 60 NEW pictures a second
+  (not 30). 240 Hz = 4 pictures per game step. Walking = ~1 px per game step (= 0.25 px per 240 Hz picture).
+- Pad 0x4000 held 465 frames = Cross (battle).
+Step 4b: tools/ff1_measure.py motion (per-frame snapshot slots of 0x80191900 / 0x80083E50 + frame_wall_ring +
+host_span_ring frame_present) -> per-frame camera steps, stop-go holds, cuts, game-step and present timing.
+Tested on the fake server (finds injected holds and 2-px steps).
+
+## Step 4b result (build-dev, measurements/motion-20261127-024724.*, user 02:48; several battles)
+- WALKING IS PERFECTLY EVEN: 708 moving frames = 1 px every game step ((0,1):464, (1,0):240), NO 2-px steps,
+  no stop-go (one 1-frame still between moving frames in 60 s). => no eased camera needed: plain linear
+  in-betweens one step behind, 0.25 px per 240 Hz picture. 4 jumps of ~2000 px = battle enter/exit (cuts).
+- Game-step wall timing (dev build): median 16.68 ms but p95 20.0, p99 24.7, max 38.9; 184 of 3618 > 20 ms
+  (52 of 751 while walking); histogram spreads 6..39 ms (late step followed by a short catch-up step).
+  On a 240 Hz panel with synced swaps that means a picture held 5 refreshes then 3: uneven 60 Hz. Dev build
+  overhead may cause part of it -> measure the release build (tools/ff1_measure.py timing, frame_wall_ring).
+- host_span_ring had 0 frame_present spans (shorter than 50 us or not on this path); present timing still unknown.
+- User's eyes: no jumps/stutter noticed; the 60 fps sample-and-hold motion blur on pixel art is rough (expected).
+
+## Step 4c result (release build, measurements/timing-20261127-025418 town, -025601 world map; user 02:56)
+Game-step intervals are WHOLE 240 Hz refreshes (mean distance from a whole refresh 0.10/0.14): town 4 refreshes
+89% (3:197 5:120 2:13 6:67), world 83% (3:220 5:222 2:72 6:64). Late->early pairs 142/186 and 132/285.
+Cause: presentation, not the game: wall-clock pacer 16.6834 ms + synced swap on the 239.8 Hz panel; 59.94 vs
+239.8/4 = 59.95 Hz -> every hand-over sits on a refresh edge and tips to 3 or 5 refreshes. Same in dev builds.
+Fix = own present loop at display rate (every refresh, phase from a steady clock), like WotES Phase 3.
+Step 5.1 plan: present every refresh, pictures repeated (no motion), per-picture log incl. game-step CPU ms.
+
+## Step 5.1 (Nov 27 ~03:30, Claude): display clock in the present thread (patches/0002-display-clock-present-thread.patch)
+Framework present path: emu thread at each guest VBlank -> frame_pacer_wait (deadline-based 16.6834 ms) -> present
+(swap interval 1 on 240 Hz => swap blocks to the next refresh). Optional render thread + present thread
+(present_thread.c core, gpu_gl_renderer.c pt_cb_present: blit slot texture -> back buffer, swap on its own context).
+Patch: PSX_DISPLAY_CLOCK=1 -> present_loop_dc(): one present per refresh; each submitted frame gets a nominal time
+(previous nominal + period x round(submit gap / period); resync if it would miss or is > 1 period early); the
+newest queued frame due by the next refresh (nominal + 1.5 periods) is shown, else the current one again (held
+slot stays PRESENTING). Needs render+present thread, 4 slots. Latency +~1.5 frames (25 ms).
+Logs: PSX_PRESENT_LOG (t_us,frame_seq,new,dropped,present_ms,late_ms per picture), PSX_FRAME_WORK_LOG in main.cpp
+(emu-thread work per game step between pacer waits). Env: PSX_DISPLAY_CLOCK_PERIOD_US, _DELAY_PERIODS.
+Unit test (fake 4.17 ms vsync, producer every 16.683 ms + 0..8 ms random jitter): 597 frames all exactly 4
+refreshes, 0 late, 0 dropped. Framework test_present_thread: 69 checks, 0 failures. main.cpp part not compiled here.
+Report: tools/ff1_measure.py presentlog PRESENT.csv --work WORK.csv
+
+Step 5.1 try 1 (Wayland, run7.log): 'present thread: start failed' -> pt_cb_ctx MakeCurrent(s_win, s_pt_ctx) refused:
+EGL (Wayland) refuses a window surface current on two threads (macOS allows it; the author develops there).
+Step 5.1 try 2 (SDL_VIDEO_DRIVER=x11, run8.log, measurements/present-2*): present thread ON, but XWayland swaps did
+NOT block (present 0.16 ms); my 'no-spin' guard measured its own sleeps and drifted to ~24 ms/picture = 44/s at
+random intervals, 8159 game pictures dropped. User: very stuttery, eye straining (my bug, not FreeSync).
+Work log (run 2): median 11 ms, p95 17.6 -- still includes producer waits on slots (blocked pt_submit), not trusted.
+Fix (patch 0002 v2): (1) while the present thread runs, the composing context is current SURFACELESS
+(SDL_GL_MakeCurrent(NULL, s_ctx); EGL_KHR_surfaceless_context, Mesa) -> Wayland works; refused -> old path;
+PSX_PRESENT_THREAD_SURFACELESS=0 disables. (2) Non-blocking swaps pace on a fixed grid at the panel refresh
+(pt_set_refresh_hint_hz from main.cpp refresh_host_display_cadence), never on their own timing; refresh estimate
+only from consecutive blocking swaps within 20% of the panel rate. Unit test: blocking 4:593; non-blocking 4:580
+3:6 5:7; framework test 69/0.
+Build fail (03:22): s_pt_surfaceless declared after its first uses in pt_begin/pt_end (3 errors). Moved next to s_pt_want.
+Try 3 (Wayland, run9.log, 03:24): surfaceless + DISPLAY CLOCK + present thread on, but black screen, audio OK,
+endless 'slot FBO incomplete'. Cause (SDL 3.4 source, Wayland_GLES_MakeCurrent): MakeCurrent(NULL, ctx) becomes
+SDL_EGL_MakeCurrent(NULL, NULL) = release, while returning success -> no context on the composer -> GL no-ops.
+Fix: gl_egl_make_current_surfaceless(): eglMakeCurrent(SDL_EGL_GetCurrentDisplay(), NO_SURFACE, NO_SURFACE, ctx)
+via SDL_EGL_GetProcAddress (+ eglBindAPI(EGL_OPENGL_API)); first SDL_GL_MakeCurrent(s_win, NULL) so SDL's TLS
+'already current' shortcut never skips a later real MakeCurrent(s_win, s_ctx). Non-EGL (GLX) -> refused -> old path.
+
+## Step 5.1 RESULT (Wayland, run10.log, measurements/present-4*, user 03:30): DISPLAY CLOCK WORKS
+surfaceless (EGL) + display clock + present thread on (4 slots). 29,808 pictures in 124.5 s = 239.4/s,
+picture-to-picture median 4.170 ms, p1 3.88, p99 4.49; late (>1.5 refreshes) 8 = 0.03% (max 132.9 ms once).
+Refreshes per game picture: 4 = 6217 (97%), 3 = 51, 5 = 39, 8 = 51 (game gave no new picture for 2 steps),
+long holds = still screens/loads. Dropped 94. New picture after its due refresh 61/6403. Present call 4.11 ms
+(swap waits for the refresh, as wanted). Compare release without it (timing-*): only 83-89% at 4 refreshes.
+Emu-thread work per step still median 8.5 ms, p95 15.8, 281 steps > 16.7 ms (start-to-start p1 6.0, p99 31.1):
+the clock's 1.5-period delay absorbs it. What fills 8.5 ms is unknown (render-thread sync points? interpreter?)
+-> profile later (perf), before in-betweens add work.
