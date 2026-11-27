@@ -34,12 +34,12 @@ DONE
   * Playable Replays overridden to default Off (caused 1 Hz hitches):
     mods/preloaded/packages/psx.integration.playable-replays/1.0.0/manifest.toml
   * CONFIRMED (run23/run24, plain run): switch works, producer waits 0, overflow 0. Committed 9a3fbbd.
-- Step 5.4 (written, NOT yet built/tested): patch 0004 Smooth People + Mods switch "Smooth People" (default On).
+- Step 5.4 (user: 'seemed decent', run26): patch 0004 Smooth People + Mods switch "Smooth People" (default On).
   See notes.txt Step 5.4. Townspeople walk 1 px / 6 steps; now glide 1/6 px per step.
 
 NEXT (agreed order)
-1. Build + test Step 5.4 in Cornelia (townspeople gliding, people behind roofs, no wobble while walking).
-2. (was: smooth townspeople) -> done once 5.4 is confirmed; then commit.
+1. Longer look at Smooth People (roofs, edges, dungeons); present queue high was 12/16.
+2. Step 6 (below).
 3. Step 6: flashes and shake, presentation only, each its own switch: poison-while-walking flash FIRST,
    then battle-start and spell flashes, then screen shake.
 Later: Step 7 clean non-blurry picture; Step 8 world-map dash (same speed as town running, which felt

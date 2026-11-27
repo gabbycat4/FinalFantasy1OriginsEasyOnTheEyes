@@ -364,3 +364,5 @@ Env PSX_FF1_PEOPLE=1 (plugin ff1.smooth-people, default On, src/ff1_easy_on_the_
 Syntax-checked gpu.c + gpu_gl_renderer.c with -Wall (SDL3 headers in .cache/sdl3-headers-syntaxcheck.tgz,
 gitignored); GLSL not compiled here. Limit: 4x internal = quarter-pixel steps, so a 1/24 px-per-picture glide
 moves one internal pixel about every 6 pictures.
+Step 5.4 RESULT (user, run26, ~2 min): 'seemed decent'. 980 frames gliding, 558 still-map pairs, rect/piece
+overflow 0, producer waits 0, queue high 12/16 (was 9: watch if more pictures are added). Resets follow cuts.
