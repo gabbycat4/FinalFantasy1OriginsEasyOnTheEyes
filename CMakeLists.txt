@@ -42,20 +42,24 @@ psxrecomp_add_game_runtime(psx-runtime
     # ENABLE_NETPLAY_IF_PRESENT
     # NETPLAY_LOBBY_URL "ws://netplay.retcomm.net:8765"
     # ENABLE_SETUP_WIZARD
-    WINDOW_TITLE "FF1Origins Recompiled"
+    WINDOW_TITLE "Final Fantasy I Origins - Easy on the Eyes"
     DEFAULT_GAME_CONFIG_PATH "game.toml"
     MAX_PLAYERS 1
     # LAUNCHER_BOXART "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/img/boxart.tga"
     APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/psxrecomp.ico"
-    # Committed game C (psxrecomp_cli.py generate; git add generated). Release
-    # CI configures with -DPSXRECOMP_REQUIRE_GAME_C=ON so a checkout without
-    # it fails instead of building a setup host.
+    # Game C generated from your own disc (psxrecomp_cli.py generate); not
+    # committed in this project (see README, Building from source).
     GEN_MARKER "generated/START.UP_dispatch.c"
     GEN_FULL_GLOB "generated/START.UP_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/codegen_setup.c"
     # Our own code: the "Easy on the Eyes" switches and World Map Dash (Mods page).
     EXTRAS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_easy_on_the_eyes.c"
                    "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_world_map_dash.c"
+    # Public releases may not ship the framework's loading-speed mods
+    # (package_title_release.py PUBLIC_FORBIDDEN_MODS).
+    EXCLUDE_BUILTIN_MODS
+        psx.enhancement.cd-speed
+        psx.enhancement.fast-loading
 )
 
 # Stage runtime configs next to the exe for direct build/ launches. Only copy
