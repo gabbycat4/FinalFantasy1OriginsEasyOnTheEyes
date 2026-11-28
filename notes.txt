@@ -418,3 +418,4 @@ captures). AppImage: scripts/package_release.sh --channel public --platform linu
 patches inside psxrecomp/). Repo: gabbycat4/FinalFantasy1OriginsEasyOnTheEyes. World Map Dash try 2 (pad fix)
 committed by user 18:3x (4706656 + fix).
 Step 9 try 1: PACKAGING FAILED forbidden loading mods cd-speed + fast-loading -> CMakeLists EXCLUDE_BUILTIN_MODS; WINDOW_TITLE = project name.
+Step 9: AppImage VERIFIED (dist/FF1-Origins-Easy-on-the-Eyes-v1.0.0-linux-x86_64.AppImage). README: Windows unsupported/untested section.

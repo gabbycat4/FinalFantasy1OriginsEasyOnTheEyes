@@ -93,6 +93,16 @@ python3 psxrecomp/psxrecomp_cli.py rebuild --config game.toml --project-root . -
 
 To make the AppImage: `scripts/package_release.sh --channel public --platform linux --allow-dirty`. The `--allow-dirty` flag is needed because the patches are applied inside the framework folder.
 
+### Windows (unsupported, untested)
+
+There's no Windows release, and none is planned. psxrecomp itself supports Windows builds (see `psxrecomp/docs/GAME_PROJECT_SETUP.md`, which uses the MSYS2 MinGW toolchain), so you're welcome to try building it yourself with the same steps: clone with submodules, apply `patches/`, generate from your disc, then rebuild.
+
+What to expect:
+- **Should work the same:** booting straight into FF1, Calm Poison Flash, Hide Critical Hit Flash and World Map Dash. These are plain cross-platform code.
+- **Unknown:** Smooth Motion (240 Hz) and Smooth People were built and tuned only on Linux (Wayland). Part of the present thread uses a Linux-specific path and falls back to a different one elsewhere. It may work, it may stay at plain 60 Hz, or it may misbehave. If it does, turn those two switches off on the Mods page.
+
+Please don't open issues asking for a Windows build. If you get it working, notes are welcome.
+
 ---
 
 ## Legal
