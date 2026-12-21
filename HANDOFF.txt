@@ -96,3 +96,26 @@ AIRSHIP ANSWER GIVEN (Dec 20): wide is possible two ways: (a) make the game draw
 STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
  and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: the airship (measure first). One step at a time,
  measure before changing; I run the builds and git (fish). Every command with its full cd path."
+
+=====================================================================
+UPDATE Dec 21 2026, 00:25 (same third v1.1 chat): AIRSHIP
+=====================================================================
+DONE (built + tested by her unless marked):
+- 0023 airship in-betweens (4:3): gpu.c finds the ground run (level 2Ch quads after the FILL), sends row edges + camera (read at
+  each FILL = the drawn picture's); renderer slides the ground along the tilted plane per screen row (AW table, shader u_air).
+- 0024 the game's haze bands removed and re-applied smooth + fixed to the screen (palettes fitted: notes 'PALETTES').
+- 0025 + src/ff1_airship_speed.c + package ff1.airship-speed ('Airship: Half Speed', Gameplay, default OFF; she uses it ON):
+  4 px steps; in-betweens accept 4 px steps. Her verdict: 'removed a lot of the blur'.
+- 0026 haze strength env; 0027 default haze 0 ('easily the best') -- 0027 NOT BUILT yet at this point.
+- New tool: tools/ff1_measure.py airdump (GPU commands + camera of the same frames).
+GIT: she must add src/ff1_airship_speed.c, mods/preloaded/packages/ff1.airship-speed, CMakeLists.txt, patches 0023-0027,
+  tools/ff1_measure.py, notes.txt, HANDOFF.txt. (0018-0022 were committed Dec 20 night, not pushed: 'master ↑'.)
+OPEN, airship: (1) 'still some minor things' (ask what); (2) gentle start/stop (FF2 air camera, ~1/8 s); (3) take-off/landing
+  get no in-betweens (not cruising; the game animates them at 60 itself); (4) the ground under the 16x8 shadow is not slid;
+  (5) haze as a Mods-page switch (now env only); (6) A4 widescreen airship (the top rows only cover x 4..265; world map in RAM
+  or a cell cache; the sky quad is 240 wide); (7) the waves' own drifting animation.
+OPEN, rest (her order earlier): Calm Battle Start, water animation rate, ship 'two BEGINs' stretches, Reduce Random Battles,
+  in-game menu, README, v1.1 release.
+STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
+ and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: finish the airship (minor things, gentle start/stop,
+ then widescreen). One step at a time, measure before changing; I run the builds and git (fish). Every command with its full cd path."

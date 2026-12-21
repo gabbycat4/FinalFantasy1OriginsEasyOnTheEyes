@@ -1,0 +1,384 @@
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -7833,6 +7833,7 @@
+  * and keeps one snapshot per run for 240 Hz in-betweens (gpu_gl_renderer.c). */
+ static int s_ff1l_on = -1, s_ff1l_in = 0, s_ff1l_cls = -1, s_ff1l_first = 0, s_ff1l_over = 0;
+ static uint32_t s_ff1l_tp = 0;
++static uint64_t s_ff1a_frames;   /* patch 0023 */
+ static uint64_t s_ff1l_frames = 0, s_ff1l_marks = 0, s_ff1l_tiles = 0, s_ff1l_moves = 0, s_ff1l_cuts = 0;
+ /* Map movement by vote: every tile of the frame's first map run (its texture
+  * page, CLUT and UV identify the tile picture) votes for every position
+@@ -7899,6 +7900,58 @@
+     memcpy(s_ff1l_prev, s_ff1l_cur, sizeof(Ff1Tile) * (size_t)s_ff1l_ncur);
+     s_ff1l_nprev = s_ff1l_ncur;
+ }
++/* FF1OriginsRecomp patch 0023 (airship A3): the airship's ground is ~900
++ * textured quads (GP0 2Ch), one per 16x16 world tile, already projected onto a
++ * tilted plane, drawn first after the FILL; then the sky quad (240 wide), the
++ * shadow, the airship and the bars (gpudump-20261220-193736 / airdump-...-231145).
++ * While that first run lasts its quads are 'air ground': not reported as people
++ * pieces; their row edges (screen y, tile width there) are collected. When the
++ * run ends with >= 200 quads and >= 10 edges, the edges go to the backend
++ * (7 EDGE y, width*256), then 8 AIR, then a MARK of class 1 (map): the ground
++ * becomes the first layer. The camera (world px, 0x80191914 / 0x80191918) is
++ * read at every frame's FILL (9 CAM). The backend makes in-betweens by sliding
++ * the ground along the plane (gpu_gl_renderer.c, ff1_air_*). */
++#define FF1A_MAXE 48
++static int s_ff1a_run = 0, s_ff1a_quads = 0, s_ff1a_ne = 0;
++static int16_t s_ff1a_ey[FF1A_MAXE];
++static int32_t s_ff1a_ew[FF1A_MAXE];
++static uint16_t s_ff1a_en[FF1A_MAXE];
++static uint64_t s_ff1a_frames = 0;
++static void ff1a_edge(int y, int w) {
++    for (int i = 0; i < s_ff1a_ne; i++)
++        if (s_ff1a_ey[i] == y) { s_ff1a_ew[i] += w; s_ff1a_en[i]++; return; }
++    if (s_ff1a_ne < FF1A_MAXE) { s_ff1a_ey[s_ff1a_ne] = (int16_t)y; s_ff1a_ew[s_ff1a_ne] = w; s_ff1a_en[s_ff1a_ne] = 1; s_ff1a_ne++; }
++}
++/* A 2Ch quad of the ground: level top and bottom edges, narrower than the sky. */
++static int ff1a_ground_quad(void) {
++    int x[4], y[4];
++    for (int v = 0; v < 4; v++) {
++        const uint32_t wv = gp0_cmd_buf[1 + 2 * v];
++        x[v] = (int)(wv & 0x7FFu); y[v] = (int)((wv >> 16) & 0x7FFu);
++        if (x[v] & 0x400) x[v] -= 0x800;
++        if (y[v] & 0x400) y[v] -= 0x800;
++    }
++    if (y[0] != y[1] || y[2] != y[3] || y[2] <= y[0]) return 0;
++    const int wt = x[1] - x[0], wb = x[3] - x[2];
++    if (wt <= 0 || wt >= 100 || wb <= 0 || wb >= 100) return 0;
++    ff1a_edge(y[0] + draw_offset_y, wt);
++    ff1a_edge(y[2] + draw_offset_y, wb);
++    return 1;
++}
++static void ff1a_end_run(void) {
++    if (!s_ff1a_run) return;
++    s_ff1a_run = 0;
++    if (s_ff1a_quads < 200 || s_ff1a_ne < 10) return;
++    int x1, y1, x2, y2;
++    gr_get_draw_area(&x1, &y1, &x2, &y2);
++    for (int i = 0; i < s_ff1a_ne; i++)
++        gr_ff1_layer_mark(7, s_ff1a_ey[i] - y1, (int)((s_ff1a_ew[i] * 256) / s_ff1a_en[i]), s_ff1a_en[i], 0);
++    gr_ff1_layer_mark(8, s_ff1a_quads, s_ff1a_ne, 0, 0);
++    gr_ff1_layer_mark(1, 1, 0, 0, 0);   /* the ground is the frame's map layer */
++    s_ff1l_marks++;
++    s_ff1a_frames++;
++}
++
+ static void ff1l_note_cmd(uint8_t op) {
+     if (s_ff1l_on < 0) {
+         const char *e = getenv("PSX_FF1_LAYERS");
+@@ -7914,6 +7967,11 @@
+         if (fw >= x2 - x1 + 1 && fh >= y2 - y1 + 1) {   /* whole draw area: a new frame */
+             if (s_ff1l_in && s_ff1l_first) s_ff1l_nprev = 0;   /* last frame never voted */
+             gr_ff1_layer_mark(0, x1, y1, x2 - x1 + 1, y2 - y1 + 1);
++            {   /* patch 0023: the camera at this frame's FILL */
++                const uint32_t cx = psx_mod_read_half(0x80191914u), cy = psx_mod_read_half(0x80191918u);
++                gr_ff1_layer_mark(9, (int)(cx | (cy << 16)), 0, 0, 0);
++            }
++            s_ff1a_run = 0; s_ff1a_quads = 0; s_ff1a_ne = 0;
+             s_ff1l_in = 1;
+             s_ff1l_cls = -1;
+             s_ff1l_over = 0;
+@@ -7921,14 +7979,24 @@
+             s_ff1l_ncur = 0;
+             if (++s_ff1l_frames % 600 == 0)
+                 fprintf(stdout, "psxrecomp: FF1 layers: frames %llu, layer changes %llu, map tiles %llu, "
+-                        "moves %llu, cuts %llu, near-ties decided %llu\n",
++                        "moves %llu, cuts %llu, near-ties decided %llu, airship ground frames %llu\n",
+                         (unsigned long long)s_ff1l_frames, (unsigned long long)s_ff1l_marks,
+                         (unsigned long long)s_ff1l_tiles, (unsigned long long)s_ff1l_moves,
+-                        (unsigned long long)s_ff1l_cuts, (unsigned long long)s_ff1l_alias);
++                        (unsigned long long)s_ff1l_cuts, (unsigned long long)s_ff1l_alias,
++                        (unsigned long long)s_ff1a_frames);
+             return;
+         }
+     }
+     if (!s_ff1l_in || op < 0x20 || op > 0x7F) return;   /* drawing commands only */
++    /* patch 0023: the airship's ground run (first thing after the FILL) */
++    if (s_ff1l_cls < 0 && !s_ff1a_run && s_ff1a_quads == 0 && (op & 0xFC) == 0x2C && ff1a_ground_quad()) {
++        s_ff1a_run = 1; s_ff1a_quads = 1; s_ff1l_cls = 0;
++        return;
++    }
++    if (s_ff1a_run) {
++        if ((op & 0xFC) == 0x2C && ff1a_ground_quad()) { s_ff1a_quads++; return; }
++        ff1a_end_run();
++    }
+     /* patch 0012: 7Dh (the same 16x16 tile, drawn raw) is map too: in towns
+      * about 50 tiles sit on the map's grid and move with it (measured in
+      * gpudump-20261127-055956). Only 7Ch tiles vote. */
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10069,6 +10069,10 @@
+     /* patch 0019: summed map moves since the last cut (screen px; a world point
+      * is shown at world + m) and that stretch's epoch */
+     float  mx, my; unsigned ep;
++    /* patch 0023 (airship): the ground's row edges (y, tile width), camera at the FILL */
++    int    air, an, airpair;
++    float  ay[48], aw[48];
++    uint32_t acam, acam_prev;
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10081,6 +10085,12 @@
+ static int      s_ff1_ppl = -1;
+ static GLint    s_ff1_uEdge;                                            /* patch 0012 */
+ static GLint    s_ff1_uLN, s_ff1_uLH, s_ff1_uFill, s_ff1_uNsh, s_ff1_uHsh; /* patch 0019 */
++static GLint    s_ff1_uAir, s_ff1_uAirN, s_ff1_uAW;                     /* patch 0023 */
++static GLuint   s_ff1_air_tex = 0;
++static int      s_ff1_air_texh = 0, s_ff1_air_now = 0, s_ff1_air_ok = -1;
++static uint32_t s_ff1_air_lastcam = 0;
++static float   *s_ff1_air_rows = NULL;
++static struct { unsigned long long pairs, still, now, prev, none, notcruise, inb; } s_ff1as;
+ static unsigned s_ff1_ep = 0;            /* patch 0019: map epoch, new at every cut */
+ /* patch 0019: the last shown wide picture (history for the trailing edge) */
+ static GLuint   s_ff1h_tex = 0, s_ff1h_fbo = 0;
+@@ -10114,6 +10124,10 @@
+      * next game picture (LN, leading edge) or the last shown picture (LH,
+      * trailing edge), each at its own offset; x = LN usable, y = LH usable */
+     "uniform sampler2D LN, LH; uniform vec2 u_fill, u_nsh, u_hsh;\n"
++    /* patch 0023: the airship's ground slides along its tilted plane: per output
++     * row (AW, u_airn rows) the source row (uv), the scale ratio, an x offset (uv)
++     * and the centre (uv) */
++    "uniform int u_air, u_airn; uniform sampler2D AW;\n"
+     "bool in01(vec2 q){ return q.x >= 0.0 && q.y >= 0.0 && q.x < 1.0 && q.y < 1.0; }\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
+     "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
+@@ -10131,7 +10145,10 @@
+     "  if (!hit && !old) { vec4 a = textureLod(A, v_uv, 0.0); if (differ(a, textureLod(B, v_uv, 0.0))) c = a; }\n"
+     "}\n"
+     "void main(){\n"
+-    "  vec4 c = textureLod(L0, v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0)), 0.0);\n"
++    "  vec2 q0 = v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0));\n"
++    "  if (u_air == 1) { vec4 a = texelFetch(AW, ivec2(clamp(int(v_uv.y * float(u_airn)), 0, u_airn - 1), 0), 0);\n"
++    "    q0 = vec2(a.w + (v_uv.x - a.w) * a.y + a.z, a.x); }\n"
++    "  vec4 c = textureLod(L0, q0, 0.0);\n"
+     "  if (u_n > 1) lay(1, u_cls0.y, L1, L0, c);\n"
+     "  if (u_n > 2) lay(2, u_cls0.z, L2, L1, c);\n"
+     "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
+@@ -10256,6 +10273,7 @@
+         F->n = 0; F->cur = -1; F->has_phase = 0; F->overflow = 0; F->state = 1; F->id = ++s_ff1_ids;
+         F->npc = 0; F->pc_ovf = 0; F->npp = 0; F->people_move = 0; F->people_lag = 0;
+         F->tint = 0; F->ta = 0.f; F->cx = F->cy = 0.f;
++        F->air = 0; F->an = 0; F->airpair = 0;           /* patch 0023 */
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10273,6 +10291,12 @@
+         if (F->cur != 0) return;
+         if (F->n < FF1_MAX_LAYERS - 1) { ff1_snap(F, F->n); F->cls[F->n] = 0; F->n++; }
+         else F->overflow = 1;
++    } else if (op == 7) {                            /* EDGE (patch 0023): a = y, b = tile width * 256 */
++        if (F->an < 48) { F->ay[F->an] = (float)a; F->aw[F->an] = (float)b / 256.f; F->an++; }
++    } else if (op == 8) {                            /* AIR (patch 0023): the edges are complete */
++        F->air = 1;
++    } else if (op == 9) {                            /* CAM (patch 0023): camera at the FILL */
++        F->acam = (uint32_t)a; F->acam_prev = s_ff1_air_lastcam; s_ff1_air_lastcam = (uint32_t)a;
+     } else if (op == 4) {                            /* TINT (patch 0005): poison flash, a = green */
+         F->tint = a > 0 ? a : 0;
+     } else if (op == 3) {                            /* PIECE (patch 0004): bbox a=(x0,y0) b=(x1,y1), c = CLUT */
+@@ -10291,6 +10315,90 @@
+  * shifts (patch 0004: lag + t * movement), else they stay as drawn. */
+ /* ex, ey = the part of (sx, sy) that is the trailing camera (patch 0012): the
+  * people stand on the map, so it moves them too. */
++/* patch 0023 (airship A3). The ground is a tilted plane; while cruising its
++ * projection is one fixed curve of screen row against world distance: the row
++ * edges (one per 16 world px) of a frame sample it. An in-between with the camera
++ * moved (wx, wy) world px shows at output row y the world row V(y) + wy, which in
++ * the frame lay at y' = Y(V(y) + wy), where the tile width is s' instead of s:
++ * x' = cx + (x - cx) * s'/s + wx * s'/16. Checked offline against airdump-
++ * 20261220-231145 (warping a frame by a whole step gives the next frame: 97 %
++ * of the ground within one texel sideways, 90 % up/down; the game shades far
++ * rows with darker palettes, so colours are not compared). Rows above the
++ * ground's top edge and the stretched bottom row (y >= 248) are left as they are. */
++static void ff1_air_sorted(const Ff1Frame *P, float *ys, float *ws, int *n) {
++    int m = 0;
++    for (int i = 0; i < P->an; i++) {
++        if (P->ay[i] >= 248.f) continue;
++        int j = m++;
++        while (j > 0 && ys[j - 1] > P->ay[i]) { ys[j] = ys[j - 1]; ws[j] = ws[j - 1]; j--; }
++        ys[j] = P->ay[i]; ws[j] = P->aw[i];
++    }
++    *n = m;
++}
++static float ff1_air_lerp(float x, const float *xp, const float *fp, int n) {
++    int i = 0;
++    while (i < n - 2 && x > xp[i + 1]) i++;
++    const float d = xp[i + 1] - xp[i];
++    return d != 0.f ? fp[i] + (fp[i + 1] - fp[i]) * (x - xp[i]) / d : fp[i];
++}
++static void ff1_air_rows(const Ff1Frame *P, float wx, float wy, float *out, int R) {
++    float ys[48], ws[48], us[48];
++    int n = 0;
++    ff1_air_sorted(P, ys, ws, &n);
++    for (int i = 0; i < n; i++) us[i] = 16.f * (float)i;
++    const float W = (float)P->w, H = (float)P->h, S = (float)P->scale, cx = W * 0.5f;
++    for (int r = 0; r < R; r++) {
++        const float y = ((float)r + 0.5f) / S;
++        float *o = out + 4 * r;
++        o[0] = y / H; o[1] = 1.f; o[2] = 0.f; o[3] = cx / W;
++        if (n < 10 || y < ys[0]) continue;
++        const float u = ff1_air_lerp(y, ys, us, n);
++        const float s = ff1_air_lerp(u, us, ws, n);
++        const float y2 = ff1_air_lerp(u + wy, us, ys, n);
++        const float s2 = ff1_air_lerp(u + wy, us, ws, n);
++        if (s <= 0.f) continue;
++        o[0] = y2 / H; o[1] = s2 / s; o[2] = wx * s2 / 16.f / W;
++    }
++}
++static int ff1_air_wrap(int d) { d &= 4095; return d >= 2048 ? d - 4096 : d; }
++/* Is F the same cruise curve as P (same rows, or rows half-way between)? */
++static int ff1_air_cruise(const Ff1Frame *P, const Ff1Frame *F, int *ychg) {
++    float yp[48], wp[48], yf[48], wf[48];
++    int np = 0, nf = 0;
++    ff1_air_sorted(P, yp, wp, &np);
++    ff1_air_sorted(F, yf, wf, &nf);
++    if (np < 10 || nf < 10) return 0;
++    int same = 0, mid = 0, tot = 0;
++    for (int i = 1; i < nf - 1; i++) {
++        tot++;
++        for (int j = 0; j < np; j++) if (fabsf(yf[i] - yp[j]) <= 1.f) { same++; break; }
++        for (int j = 0; j + 1 < np; j++)
++            if (fabsf(yf[i] - 0.5f * (yp[j] + yp[j + 1])) <= 1.5f && yp[j + 1] - yp[j] >= 4.f) { mid++; break; }
++    }
++    if (same * 10 >= tot * 9) { *ychg = 0; return 1; }
++    if (mid * 10 >= tot * 8) { *ychg = 1; return 1; }
++    return 0;
++}
++/* The camera move P -> F (world px), from the camera read at each FILL; which of
++ * the two reads belongs to the drawn picture is chosen by the rows (a vertical
++ * half-tile move changes the rows, none leaves them). */
++static int ff1_air_move(const Ff1Frame *P, const Ff1Frame *F, int *dx, int *dy) {
++    int ychg = 0;
++    if (!ff1_air_cruise(P, F, &ychg)) { s_ff1as.notcruise++; return 0; }
++    const uint32_t c[2][2] = { { P->acam, F->acam }, { P->acam_prev, F->acam_prev } };
++    for (int k = 0; k < 2; k++) {
++        const int mx = ff1_air_wrap((int)(c[k][1] & 0xFFFF) - (int)(c[k][0] & 0xFFFF));
++        const int my = ff1_air_wrap((int)(c[k][1] >> 16) - (int)(c[k][0] >> 16));
++        if ((mx != 0 && mx != 8 && mx != -8) || (my != 0 && my != 8 && my != -8)) continue;
++        if ((my != 0) != (ychg != 0)) continue;
++        *dx = mx; *dy = my;
++        if (k == 0) s_ff1as.now++; else s_ff1as.prev++;
++        return 1;
++    }
++    s_ff1as.none++;
++    return 0;
++}
++
+ /* patch 0019: wide = compose from the wide layers (P->ww wide; 4:3 x + woff);
+  * N = the next game picture (leading-edge fill, moved (nx, ny) from P), or NULL. */
+ static int ff1_compose_w(const Ff1Frame *P, float sx, float sy, float ex, float ey, float t, int people, float ta,
+@@ -10324,11 +10432,14 @@
+             s_ff1_uFill = p_glGetUniformLocation(s_ff1_prog, "u_fill");
+             s_ff1_uNsh = p_glGetUniformLocation(s_ff1_prog, "u_nsh");
+             s_ff1_uHsh = p_glGetUniformLocation(s_ff1_prog, "u_hsh");
++            s_ff1_uAir = p_glGetUniformLocation(s_ff1_prog, "u_air");
++            s_ff1_uAirN = p_glGetUniformLocation(s_ff1_prog, "u_airn");
++            s_ff1_uAW = p_glGetUniformLocation(s_ff1_prog, "AW");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+     GLint prog_prev = 0, vao_prev = 0, act_prev = 0, rd_prev = 0, dr_prev = 0, vp[4];
+-    GLint tb[FF1_MAX_LAYERS + 2];
++    GLint tb[FF1_MAX_LAYERS + 3];
+     glGetIntegerv(0x8B8D /* CURRENT_PROGRAM */, &prog_prev);
+     glGetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING */, &vao_prev);
+     glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &act_prev);
+@@ -10336,7 +10447,7 @@
+     glGetIntegerv(0x8CA6, &dr_prev);
+     glGetIntegerv(GL_VIEWPORT, vp);
+     const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), bl = glIsEnabled(GL_BLEND);
+-    for (int i = 0; i < FF1_MAX_LAYERS + 2; i++) {
++    for (int i = 0; i < FF1_MAX_LAYERS + 3; i++) {
+         p_glActiveTexture(PSXGL_TEXTURE0 + i);
+         glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb[i]);
+     }
+@@ -10385,6 +10496,30 @@
+         p_glUniform2f(s_ff1_uNsh, (sx - nx) / PW, (sy - ny) / (float)P->h);
+         p_glUniform2f(s_ff1_uHsh, (P->mx + sx - s_ff1h_ox) / PW, (P->my + sy - s_ff1h_oy) / (float)P->h);
+     }
++    {   /* patch 0023: the airship's ground slides along the plane */
++        const int air = !wide && s_ff1_air_now && P->air && P->an >= 10;
++        p_glUniform1i(s_ff1_uAir, air);
++        p_glActiveTexture(PSXGL_TEXTURE0 + FF1_MAX_LAYERS + 2);
++        if (air) {
++            const int R = P->h * P->scale;
++            if (!s_ff1_air_tex || s_ff1_air_texh != R) {
++                if (s_ff1_air_tex) glDeleteTextures(1, &s_ff1_air_tex);
++                s_ff1_air_tex = make_tex(0x8814 /* GL_RGBA32F */, R, 1, GL_RGBA, GL_FLOAT);
++                s_ff1_air_texh = R;
++                free(s_ff1_air_rows);
++                s_ff1_air_rows = (float *)malloc(sizeof(float) * 4 * (size_t)R);
++            }
++            ff1_air_rows(P, sx, sy, s_ff1_air_rows, R);
++            glBindTexture(GL_TEXTURE_2D, s_ff1_air_tex);
++            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, R, 1, GL_RGBA, GL_FLOAT, s_ff1_air_rows);
++            p_glUniform1i(s_ff1_uAirN, R);
++            p_glUniform2f(s_ff1_uShift, 0.f, 0.f);
++        } else {
++            glBindTexture(GL_TEXTURE_2D, P->tex[0]);
++            p_glUniform1i(s_ff1_uAirN, 1);
++        }
++        p_glUniform1i(s_ff1_uAW, FF1_MAX_LAYERS + 2);
++    }
+     if (wide)                                    /* patch 0019: no bars in the wide picture */
+         p_glUniform4f(s_ff1_uEdge, 0.f, 0.f, 0.f, 0.f);
+     else if (ex != 0.f || ey != 0.f)             /* the bars are 8 px on every side (GP0 60h, measured) */
+@@ -10435,7 +10570,7 @@
+     p_glUniform4f(s_ff1_uRect, 0.f, 1.f, 1.f, 0.f);
+     p_glBindVertexArray(s_present_vao);
+     glDrawArrays(GL_TRIANGLES, 0, 3);
+-    for (int i = FF1_MAX_LAYERS + 1; i >= 0; i--) {
++    for (int i = FF1_MAX_LAYERS + 2; i >= 0; i--) {
+         p_glActiveTexture(PSXGL_TEXTURE0 + i);
+         glBindTexture(GL_TEXTURE_2D, (GLuint)tb[i]);
+     }
+@@ -10649,13 +10784,28 @@
+     else if (P->cls[0] != 1)              why = 5;
+     else if (P->w != F->w || P->h != F->h || P->scale != F->scale || P->scale != s_hr_scale) why = 6;
+     else if (F->px < -16 || F->px > 16 || F->py < -16 || F->py > 16) why = 4;
++    s_ff1_air_now = 0;                               /* patch 0023: the airship's ground */
++    if (s_ff1_air_ok < 0) {
++        const char *e = getenv("PSX_FF1_AIRSHIP_SMOOTH");
++        s_ff1_air_ok = !(e && e[0] == '0');
++        fprintf(stdout, "psxrecomp: FF1 airship in-betweens: %s\n", s_ff1_air_ok ? "on" : "off");
++    }
++    if (s_ff1_air_ok && F->air && P && P != F && P->air && P->id + 1 == F->id && !P->overflow && !F->overflow &&
++        P->cls[0] == 1 && F->cls[0] == 1 && P->w == F->w && P->h == F->h && P->scale == F->scale && P->scale == s_hr_scale) {
++        int adx = 0, ady = 0;
++        if (ff1_air_move(P, F, &adx, &ady)) {
++            F->px = adx; F->py = ady; F->has_phase = 1; F->airpair = 1; why = 0;
++            s_ff1as.pairs++;
++            if (!adx && !ady) s_ff1as.still++;
++        } else why = 4;
++    }
+     if (why == 0 && F->cls[0] == 1) {                /* patch 0019 */
+         F->mx = P->mx + (float)F->px; F->my = P->my + (float)F->py; F->ep = P->ep;
+     } else { F->mx = F->my = 0.f; F->ep = ++s_ff1_ep; }
+     const int ppl = ff1_people_on();
+-    if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1) ? P : NULL, F->px, F->py);
++    if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1 && !F->airpair) ? P : NULL, F->px, F->py);
+     if (ff1_camera_on()) {                           /* patch 0012 */
+-        if (why == 0 && F->cls[0] == 1) ff1_camera_step(F->px, F->py); else ff1_camera_cut();
++        if (why == 0 && F->cls[0] == 1 && !F->airpair) ff1_camera_step(F->px, F->py); else ff1_camera_cut();
+         F->cx = -s_ff1_cam_e[0]; F->cy = -s_ff1_cam_e[1];
+     }
+     {   /* patch 0014: PSX_FF1_CAMERA_LOG=file, one line per shown game picture */
+@@ -10686,6 +10836,7 @@
+     }
+     *dx = F->px;
+     *dy = F->py;
++    s_ff1_air_now = F->airpair;                      /* patch 0023 */
+     if (!*dx && !*dy && !(ppl && P->people_move) && P->ta == 0.f && F->ta == 0.f &&
+         P->cx == 0.f && P->cy == 0.f && F->cx == 0.f && F->cy == 0.f) { s_ff1st.zero++; return F; }
+     if (!*dx && !*dy) s_ff1ps.still_pairs++;
+@@ -10918,6 +11069,10 @@
+             if (s_ff1_cam_steps)
+                 fprintf(stdout, "psxrecomp: FF1 gentle camera: %llu steps, largest lag %.2f px, cut short %llu times\n",
+                         (unsigned long long)s_ff1_cam_steps, (double)s_ff1_cam_maxlag, (unsigned long long)s_ff1_cam_cuts);
++            if (s_ff1as.pairs || s_ff1as.notcruise || s_ff1as.none)   /* patch 0023 */
++                fprintf(stdout, "psxrecomp: FF1 airship: pairs %llu (still %llu), camera read now %llu / prev %llu / "
++                        "no fit %llu, not cruising %llu\n", s_ff1as.pairs, s_ff1as.still, s_ff1as.now, s_ff1as.prev,
++                        s_ff1as.none, s_ff1as.notcruise);
+             if (s_ff1_flashes)
+                 fprintf(stdout, "psxrecomp: FF1 calm poison flash: %llu flash steps, strength %.2f\n",
+                         (unsigned long long)s_ff1_flashes, (double)s_ff1_tint_s);

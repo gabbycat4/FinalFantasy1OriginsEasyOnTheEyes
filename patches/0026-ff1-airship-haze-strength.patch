@@ -1,0 +1,41 @@
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10093,6 +10093,7 @@
+ static int      s_ff1_air_refn = 0;
+ static unsigned long long s_ff1_air_steps[3];   /* steps of 0, 4, 8 px */
+ static int      s_ff1_air_fog = -1;
++static float    s_ff1_air_fogk = 1.f;    /* patch 0026: strength of the smooth haze (0..1) */
+ /* patch 0024: the haze of the ground's 17 rows, far to near, and the haze colour:
+  * fitted to the airship's 17 palettes (VRAM x 768.., y 495..511, vram-20261220-234916:
+  * colour = base * (1 - f) + haze * f, within the VRAM's own rounding). */
+@@ -10369,9 +10370,19 @@
+     for (int i = 0; i < n; i++) us[i] = 16.f * (float)i;
+     const float W = (float)P->w, H = (float)P->h, S = (float)P->scale, cx = W * 0.5f;
+     if (s_ff1_air_fog < 0) {
++        /* patch 0026: PSX_FF1_AIRSHIP_HAZE = game (the game's bands, as before 0024) or
++         * 0..100 = strength of the smooth haze in % of the game's (default 100) */
+         const char *e = getenv("PSX_FF1_AIRSHIP_HAZE");
+-        s_ff1_air_fog = !(e && e[0] == '0');
+-        fprintf(stdout, "psxrecomp: FF1 airship haze: %s\n", s_ff1_air_fog ? "smooth, fixed to the screen" : "as the game");
++        s_ff1_air_fog = !(e && (e[0] == 'g' || e[0] == 'G'));
++        if (s_ff1_air_fog && e && e[0]) {
++            float k = (float)atof(e) / 100.f;
++            s_ff1_air_fogk = k < 0.f ? 0.f : k > 1.f ? 1.f : k;
++        }
++        if (s_ff1_air_fog)
++            fprintf(stdout, "psxrecomp: FF1 airship haze: smooth, fixed to the screen, %.0f %% of the game's\n",
++                    (double)s_ff1_air_fogk * 100.0);
++        else
++            fprintf(stdout, "psxrecomp: FF1 airship haze: as the game (bands)\n");
+     }
+     /* patch 0024: P's rows in 'A units': the game's rows alternate between two
+      * positions half a row apart (A lower, B higher); row j is hazed f[j] in both,
+@@ -10401,7 +10412,7 @@
+         if (jf > 16.f) jf = 16.f;
+         const int j0 = (int)jf, j1 = j0 < 16 ? j0 + 1 : 16;
+         h[0] = s_ff1_air_f[js];
+-        h[1] = s_ff1_air_f[j0] + (s_ff1_air_f[j1] - s_ff1_air_f[j0]) * (jf - (float)j0);
++        h[1] = (s_ff1_air_f[j0] + (s_ff1_air_f[j1] - s_ff1_air_f[j0]) * (jf - (float)j0)) * s_ff1_air_fogk;
+         h[2] = 1.f;
+     }
+ }

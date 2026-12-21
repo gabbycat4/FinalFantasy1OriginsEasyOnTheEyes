@@ -57,6 +57,7 @@ psxrecomp_add_game_runtime(psx-runtime
                    "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_world_map_dash.c"
                    "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_battle_speed.c"
                    "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_widescreen.c"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/src/ff1_airship_speed.c"
     # Public releases may not ship the framework's loading-speed mods
     # (package_title_release.py PUBLIC_FORBIDDEN_MODS).
     EXCLUDE_BUILTIN_MODS

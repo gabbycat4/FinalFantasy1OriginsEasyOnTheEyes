@@ -582,6 +582,39 @@ def gpudump(args):
     print(f"\nSaved {args.out_dir}/gpudump-{stamp}.txt/.json and one PNG per frame")
 
 
+def airdump(args):
+    """Airship (A3): the GPU commands AND the camera of the same frames, to line them up."""
+    d = Debug(args.port)
+    f_a = newest_frame(d); time.sleep(0.5); f_b = newest_frame(d)
+    if f_b <= f_a:
+        raise SystemExit("The frame record is not advancing: use the debug build (build-dev).")
+    d.cmd("set_snapshot", slot=0, addr=f"0x{CAM_BLOCK:08X}")
+    print(f"Camera recording armed. Fly now (short taps, stops, all four directions). Capturing in {args.delay} s...")
+    time.sleep(args.delay)
+    last = newest_frame(d)
+    frames = list(range(last - args.frames - 2, last - 2))
+    print(f"Reading frames {frames[0]}..{frames[-1]} back (keep the game open)...")
+    pads_ = pads(d, frames[0], frames[-1])
+    cams, dumps = {}, {}
+    for i, f in enumerate(frames):
+        try:
+            b = bytes.fromhex(d.cmd("read_frame_ram", frame=f, addr=f"0x{CAM_X:08X}", len=8)["hex"])
+            cams[f] = [b[0] | b[1] << 8, b[4] | b[5] << 8]
+        except RuntimeError:
+            cams[f] = None
+        dumps[f] = d.cmd("gpu_frame_dump", frame=f, count=65536)["entries"]
+        if i % 50 == 0:
+            sys.stdout.write(f"\r  {i + 1}/{len(frames)}   "); sys.stdout.flush()
+    d.cmd("set_snapshot", slot=0, addr="0x0")
+    os.makedirs(args.out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(args.out_dir, f"airdump-{stamp}.json")
+    with open(path, "w") as fh:
+        json.dump({"frames": frames, "pads": {str(k): v for k, v in pads_.items()},
+                   "cams": {str(k): v for k, v in cams.items()}, "dumps": dumps}, fh)
+    print(f"\nSaved {path} ({sum(1 for v in cams.values() if v)} camera readings)")
+
+
 def padmap_dirs(p):
     if p is None:
         return "?"
@@ -1003,6 +1036,10 @@ def main():
     p.add_argument("--frames", type=int, default=4)
     p.add_argument("--delay", type=int, default=5)
     p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("airdump")
+    p.add_argument("--frames", type=int, default=300)
+    p.add_argument("--delay", type=int, default=15)
+    p.add_argument("--out-dir", default="measurements")
     p = sub.add_parser("uploads")
     p.add_argument("--frames", type=int, default=4)
     p.add_argument("--delay", type=int, default=5)
@@ -1036,7 +1073,7 @@ def main():
     p.add_argument("--trace-wait", type=float, default=4.0)
     p.add_argument("--out-dir", default="measurements")
     a = ap.parse_args()
-    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary, "dashprobe": dashprobe, "wideshots": wideshots}[a.cmd](a)
+    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "airdump": airdump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary, "dashprobe": dashprobe, "wideshots": wideshots}[a.cmd](a)
 
 
 if __name__ == "__main__":

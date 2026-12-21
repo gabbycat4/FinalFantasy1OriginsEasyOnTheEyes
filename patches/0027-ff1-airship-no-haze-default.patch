@@ -1,0 +1,21 @@
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10093,7 +10093,8 @@
+ static int      s_ff1_air_refn = 0;
+ static unsigned long long s_ff1_air_steps[3];   /* steps of 0, 4, 8 px */
+ static int      s_ff1_air_fog = -1;
+-static float    s_ff1_air_fogk = 1.f;    /* patch 0026: strength of the smooth haze (0..1) */
++static float    s_ff1_air_fogk = 0.f;    /* patch 0026: strength of the smooth haze (0..1); 0027: default 0
++                                          * (user, Dec 21: '0 is easily the best', the haze is very intense) */
+ /* patch 0024: the haze of the ground's 17 rows, far to near, and the haze colour:
+  * fitted to the airship's 17 palettes (VRAM x 768.., y 495..511, vram-20261220-234916:
+  * colour = base * (1 - f) + haze * f, within the VRAM's own rounding). */
+@@ -10371,7 +10372,7 @@
+     const float W = (float)P->w, H = (float)P->h, S = (float)P->scale, cx = W * 0.5f;
+     if (s_ff1_air_fog < 0) {
+         /* patch 0026: PSX_FF1_AIRSHIP_HAZE = game (the game's bands, as before 0024) or
+-         * 0..100 = strength of the smooth haze in % of the game's (default 100) */
++         * 0..100 = strength of the smooth haze in % of the game's (default 0 since patch 0027) */
+         const char *e = getenv("PSX_FF1_AIRSHIP_HAZE");
+         s_ff1_air_fog = !(e && (e[0] == 'g' || e[0] == 'G'));
+         if (s_ff1_air_fog && e && e[0]) {

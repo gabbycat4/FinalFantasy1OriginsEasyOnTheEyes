@@ -707,3 +707,108 @@ T4: patches/0022-ff1-wide-title-intro.patch (gpu.c, after 0021), NOT BUILT: a pi
   'now wide (title, white fill)'. Leaving the title goes through black, where a change cannot be seen.
 T4 RESULT (user 22:28, run-t4.log): 'seemed great'; intro + title wide, into a new game and back out: title wide again (changes 1, 3:
   change 2 = 4:3 for the new game screen). TITLE WIDESCREEN DONE (0021 + 0022).
+
+## AIRSHIP A1 (Dec 20 ~22:40, Claude): reading the W1 capture gpudump-20261220-193736 again (6 frames, pad 0xFFEF = UP held)
+- Per frame: draw env, FILL black, ~835 x GP0 2Ch quads = the ground, then the airship (4 x 2Ch 8 px at x 120..136 y 76..92), its
+  shadow 66h at (120,117) 16x8, the 4 black 8 px bars (60h), a 2x1 copy and a VRAM copy 128x32 (384,448)->(256,256) (animation).
+- THE SKY = ONE 2Ch quad 240 x 33 at (8,8)-(248,41), textured (the gradient/haze); widescreen would need it wider (stretch or
+  repeat the texture: only 240 wide).
+- GROUND = one 2Ch quad per 16x16 world tile, corners = the projected tile corners; neighbours share edges. 18 rows, 54 quads per
+  row at the top (x 4..265), 50 at the bottom (x -69..357). Row edges (screen y) and tile width there (= 16 x scale):
+  phase A: 38:9.26 44:9.67 52:10.12 60:10.52 68:11.00 78:11.46 89:11.93 100:12.38 112:12.81 125:13.18 139:13.66 154:14.07
+           170:14.48 186:14.83 203:15.17 220:15.53 238:15.79 256:16.00
+  phase B: 35:9.07 41:11.6? 48:9.93 55:10.33 64:10.79 73:11.21 83:11.68 94:12.12 106:12.58 118:13.00 132:13.45 146:13.86
+           162:14.25 178:14.66 194:15.00 212:15.37 229:15.68 256:16.00
+  Flying UP the phases alternate every step = the ground moves 8 world px (half a tile) PER STEP (as FF2's 8 px/field), i.e. 8
+  screen px per step at the bottom, ~4.6 at the top. Scale is NOT linear in y (curved 'earth' table), so the projection must be
+  taken from the edges (a table per screen row: world row position + scale), not a pinhole formula. No rotation seen (rows level).
+- So everything a redraw needs is in the list: tile texture per cell (uv in the sheet), projection per row (edges), and the move
+  per step (8 px). Missing for 16:9: the cells the game does not draw at the top corners (x < 4 / > 265 on the top rows) and the
+  sky beyond 240 px -> from the world map in RAM (to find) or a cache of cells seen earlier (the world does not change).
+PLAN (proposal): A2 measure (findcam while flying -> airship world X/Y in RAM; gpudumps flying with turns, take-off, landing).
+  A3 first visible win at 4:3: redraw the plane on the GPU at screen resolution from the game's own cells + per-row projection,
+  with 3 in-betweens (2 world px each) and a soft start/stop (FF2 'air camera'); checked against the game's picture.
+  A4 widescreen: extend the rows (world map from RAM) + widen the sky. A5 take-off/landing smooth (interpolate the tables).
+AIRSHIP A2 MEASURED (22:46-22:48, build-dev, card2 slot 2 save; gpudump-20261220-224624 flying right / stopping,
+  -224720 landing + take-off, findcam-20261220-224832; files 100-140 MB each, measurements/ is git-ignored):
+- CAMERA in the air = the same as walking: X = u16 0x80191914 (+8 per step), Y = 0x80191918, tile X/Y = bytes 0x80083E58/59
+  (+0.5 tile per step). 60 new pictures a second. Moves 8 world px per step in x or y, start and stop at once (0 -> 8 -> 0).
+- Flying sideways: every row shifts by half a tile per step (bottom x0 -77 <-> -69, top 4 <-> 9): plain translation, no turning.
+- EVERY CELL IS DRAWN TWICE (two quads, same corners): the world map's 2 layers (as on foot: 2 x 459 tiles), ~460 cells.
+- TAKE-OFF (7141-7185) = 44 pictures, the plane tilts SMOOTHLY by the game itself (top edge y -14 -> 38 by 1-2 px a picture,
+  top tile width 15.8 -> 9.3, the sky quad slides down from y -24 to 8); LANDING (7261-7285...) the reverse. Not FF2's 16 jumps:
+  already 60 Hz smooth, only needs in-betweens.
+- Note: at 4x internal resolution the recomp already draws these quads sharp (FF2's sparkle came from SNES 1x Mode 7). So for FF1
+  the airship's problems are: (1) 8 px steps at 60 Hz, no in-betweens (it is 'not map-first' for our layers); (2) instant start/
+  stop; (3) 4:3 only; (4) the top edge shape alternates each step (only visible in wide).
+A3 PLAN (proposal, not started): in-betweens for the airship at 4:3 from the game's own quads: capture the ground quads per frame
+  (corners, uv, clut, texpage), the projection = the row-edge table of that frame (screen y and scale per 16 world px); for
+  picture k/4 move the world by k/4 of the step (2 world px) and re-project every corner through the table (y by interpolating
+  the edge table, x by the scale at that y), redraw into a layer at 4x, sprites/sky/shadow/bars unshifted on top. Then an eased
+  start/stop (FF2 'air camera'), then A4 wide (more cells per row from the world map in RAM + a wider sky).
+AIRSHIP A2b (23:12, airdump-20261220-231145 = new tool 'tools/ff1_measure.py airdump': GPU commands + camera of the SAME frames):
+- The picture drawn in frame f = the camera snapshot of frame f-1 (300/300, x and y). Camera x +8 = ground moves left;
+  camera y -8 (UP) = ground rows move UP the screen by half a row (the view looks 'down the map').
+- The ground's cells are on texture pages 094/098/09A (tile ids split over pages), each cell drawn once per page layer; the
+  game shades far rows with other CLUTs (7BF0..7F30: haze per row), so a cell changes palette when it changes row.
+- The open sea is a 4-tile pattern (uv 00/10/20/30, v 0) that is not tied to the world grid when moving up/down.
+- Offline warp test (tools in the Claude workspace, renders of the quads' texture coords): sliding frame P along the plane by
+  the camera move reproduces frame P+1: 97 % of pixels within 1 texel sideways, 90 % up/down (linear between row edges is as
+  good as a smooth curve); the centre x does not matter for up/down. Real shader text run on llvmpipe: 96 % / 88 %.
+A3: patches/0023-ff1-airship-inbetweens.patch (gpu.c + gpu_gl_renderer.c, after 0022), NOT BUILT.
+- gpu.c: a frame starting with level 2Ch quads (< 100 wide) = airship ground run; its quads are not people pieces; row edges
+  collected; at the run's end (>= 200 quads, >= 10 edges): marks 7 EDGE (y, width*256), 8 AIR, 1 MARK(map). Camera read at
+  every FILL (mark 9). Log: '... airship ground frames N' in the 'FF1 layers:' line.
+- renderer: ff1_air_move (cruise = same rows or rows half-way; camera read 'now' or 'prev' whichever fits the rows),
+  ff1_air_rows (per output row: source row, scale ratio, x offset, centre -> RGBA32F texture AW), shader u_air path for L0;
+  people/camera off for airship pairs. Log: 'FF1 airship: pairs, camera read now / prev / no fit, not cruising'.
+  PSX_FF1_AIRSHIP_SMOOTH=0 = off. Known limits: take-off/landing no in-betweens yet (not cruising); the shadow keeps the ground
+  under it unslid (16x8); instant start/stop stays (A3b); 4:3 only (A4).
+A3 RUN (user 23:27, run-a3.log): 'FF1 airship: pairs 3891 (still 351), camera read now 3885 / prev 6 / no fit 0, not cruising 7';
+  airship ground frames 3868 of 4800; producer waits 0, queue high 11. The camera read at the FILL is the drawn picture's (now).
+  Her verdict on the look: asked.
+A3 VERDICT (user 23:41, ~/Projects/firstcommandairship.mp4 = off, secondcommandairship.mp4 = on, 240 fps phone): sideways fine;
+  UP/DOWN over WATER 'straining', blurrier with A3, flicker in both, 'water runs one way, then differently' when stopping.
+  Video frames: the ground's HAZE BANDS (darker/lighter row stripes) slide with the in-betweens and snap back at every game
+  picture (sawtooth). Cause: the game hazes each drawn ROW (palette 7BF0 + 0x40 x row, 17 rows), not each map place; its own
+  rows alternate half a row each step, so even the original jitters the band edges (24 brightness levels on 150 of 370 rows).
+  Also: the waves have their own drifting animation (VRAM copy every frame), in both versions.
+PALETTES (vram-20261220-234916, hovering): 17 x 256 colours at VRAM x 768.., y 495..511 = one base palette mixed towards haze
+  (247,247,247) by f = .808 .707 .603 .508 .432 .363 .296 .234 .194 .137 .100 .068 .035 .027 0 0 0 (far -> near), residual
+  within the VRAM's 5-bit rounding.
+A3c: patches/0024-ff1-airship-fixed-haze.patch (renderer, after 0023), NOT BUILT: the ground's haze is taken off with the
+  source row's f and put back with a smooth f fixed to the SCREEN (f[j] at A-units 16j+4, linear; phase A/B from the top
+  edge, A = the lower one, learned in cruise). Every cruising airship picture is composed (also the game's own and hovering).
+  Test (llvmpipe, real shader, banded sea in the A and B row positions): A vs B differ 24 -> 8, in-between vs real 9, steps
+  between rows 24 -> 8 (8 = one VRAM colour step). PSX_FF1_AIRSHIP_HAZE=0 = the game's bands. Take-off/landing keep the
+  game's bands (switch at the end of take-off).
+A3c RESULT (user 23:54): 'still goes very blurry as soon as you start moving up/down/left/right'. Explanation given: the
+  airship moves 8 game px per step = 480 game px/s at the bottom (~2160 screen px/s on her 1080p); smooth 240 Hz shows that as
+  eye-tracking (sample-and-hold) blur of ~9 screen px per picture (walking: ~1); the original shows 36 px jumps (sharp but
+  stepping/strobed copies: her 'harsh patterns / flicker'). Options offered: (1) gentle start/stop (FF2's ~1/8 s); (2) an
+  'Airship speed' switch (100/75/50 %: game moves 6/4 px per step; needs the airship mover found); (3) the monitor's own
+  motion-blur reduction (XG270 'PureXP', backlight strobing: her call, flicker); (4) keep PSX_FF1_AIRSHIP_SMOOTH=0.
+A3c VERDICT (user 23:54): still 'very blurry as soon as you start moving'. FF2 comparison (FF2 notes Phase 2): FF2's airship
+  also moves 8 map px/field but its Mode 7 zoom makes that 2.7 (top) .. 5.3 (bottom) screen px per field; FF1: 4.6 .. 8.0 =
+  ~1.5x faster on screen, and FF2 eases in over ~1/8 s. User: wants a toggle to slow the airship.
+AIRSHIP SPEED FOUND (writers-20261221-0000*, frame 2795 flying; code read in build-dev/ram-ship-slot01.bin): world-map mover,
+  one branch per direction, camera += 1 (foot) / 2 (run, ship) / 8 (airship, vehicle byte 0x800BDF9F == 3):
+  up 0x800EDDA4 (addiu v1,a1,-8), down 0x800EE2E0 (+8), left 0x800EE818 (-8), right 0x800EED54 (+8), each followed by the
+  camera store and the step counter (*0x80083F1C): +1 then sll 3 -> 8, 72 >= 15 = tile done after 2 steps. Running branches
+  jump past the sll. Tile bytes written by 0x800F006C/84 (ra 0x800EF544).
+A3d: src/ff1_airship_speed.c + package ff1.airship-speed ('Airship: Half Speed', Gameplay, default OFF) + CMakeLists: camera
+  +-4, counter +4, no shift (4, 8, 12, 16 -> tile done after 4 steps). 12 words, anchors = the 4 camera stores.
+  patches/0025-ff1-airship-any-step.patch (renderer, after 0024): in-betweens accept 4 px steps (ff1_air_fits: F's rows must
+  sit where P's curve puts the edges after the camera move; checked on airdump: true move fits 298/298, 0 and 4 rejected when
+  wrong); haze gradient from a reference picture with camera y on the grid. NOT BUILT. Open risk: the game's ground drawing
+  has never seen camera y/x & 15 == 4 or 12 (quarter rows): watch for a wrong-looking ground at half speed.
+A3d RESULT (user 00:15, run-a3d.log, ~/Projects/airshipwithnewfixes50%speed.mp4): half speed 'removed a lot of the blur'; log:
+  steps 0/4/8 px 1870/4860/0, camera read now 6729 / prev 1, no fit 0, not cruising 0, producer waits 0. The quarter-row
+  ground drawn by the game looked fine (no complaint). Remaining: 'the weird white filter on the water' still flickers / blurs;
+  she remembers it softer on a tube TV and a plasma. Video: one sharp-looking line across the sea at the shadow's height
+  (lighter above); the drawing list (airdump 2165) has nothing there but ground cells, sky, shadow, airship, bars.
+A3e: patches/0026-ff1-airship-haze-strength.patch (after 0025), NOT BUILT: PSX_FF1_AIRSHIP_HAZE = game (the game's bands, the
+  old '=0') or 0..100 = strength of the smooth haze in % (default 100). To try: 50 and 0.
+A3e RESULT (user 00:21): haze 0 'easily the best' ('that white haze is very intense'); 'still some minor things going on with
+  that airship' (not described yet). patches/0027-ff1-airship-no-haze-default.patch: default strength 0 (env still works:
+  PSX_FF1_AIRSHIP_HAZE=game / 0..100). NOT BUILT.

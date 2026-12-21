@@ -1,0 +1,121 @@
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10087,7 +10087,11 @@
+ static GLint    s_ff1_uLN, s_ff1_uLH, s_ff1_uFill, s_ff1_uNsh, s_ff1_uHsh; /* patch 0019 */
+ static GLint    s_ff1_uAir, s_ff1_uAirN, s_ff1_uAW;                     /* patch 0023 */
+ static GLint    s_ff1_uAirCx, s_ff1_uHaze;                              /* patch 0024 */
+-static float    s_ff1_air_ytopA = 0.f;   /* patch 0024: top edge of the 'A' rows (the lower of the two) */
++/* patch 0025: the rows of a cruising picture whose camera y is on the tile grid
++ * (y & 15 == 0): the fixed reference for the smooth haze, whatever the step */
++static float    s_ff1_air_refy[48];
++static int      s_ff1_air_refn = 0;
++static unsigned long long s_ff1_air_steps[3];   /* steps of 0, 4, 8 px */
+ static int      s_ff1_air_fog = -1;
+ /* patch 0024: the haze of the ground's 17 rows, far to near, and the haze colour:
+  * fitted to the airship's 17 palettes (VRAM x 768.., y 495..511, vram-20261220-234916:
+@@ -10372,7 +10376,8 @@
+     /* patch 0024: P's rows in 'A units': the game's rows alternate between two
+      * positions half a row apart (A lower, B higher); row j is hazed f[j] in both,
+      * i.e. over A-units 16j-8 .. 16j+16: smooth = f[j] at 16j+4, linear between. */
+-    const float aoff = (n > 0 && s_ff1_air_ytopA > 0.f && ys[0] < s_ff1_air_ytopA - 1.5f) ? -8.f : 0.f;
++    float rus[48];                                    /* patch 0025: reference rows in u */
++    for (int i = 0; i < s_ff1_air_refn; i++) rus[i] = 16.f * (float)i;
+     for (int r = 0; r < R; r++) {
+         const float y = ((float)r + 0.5f) / S;
+         float *o = out + 4 * r, *h = out + 4 * (R + r);
+@@ -10389,7 +10394,8 @@
+         int js = 0;                                  /* the source pixel's row in P */
+         while (js < n - 1 && y2 >= ys[js + 1]) js++;
+         if (js > 16) js = 16;
+-        const float ua = u + aoff;                    /* this screen row in A units */
++        if (s_ff1_air_refn < 10 || y < s_ff1_air_refy[0]) continue;
++        const float ua = ff1_air_lerp(y, s_ff1_air_refy, rus, s_ff1_air_refn);   /* this screen row, reference units */
+         float jf = (ua - 4.f) / 16.f;
+         if (jf < 0.f) jf = 0.f;
+         if (jf > 16.f) jf = 16.f;
+@@ -10400,46 +10406,53 @@
+     }
+ }
+ static int ff1_air_wrap(int d) { d &= 4095; return d >= 2048 ? d - 4096 : d; }
+-/* Is F the same cruise curve as P (same rows, or rows half-way between)? */
+-static int ff1_air_cruise(const Ff1Frame *P, const Ff1Frame *F, int *ychg) {
+-    float yp[48], wp[48], yf[48], wf[48];
++/* patch 0025: do F's rows sit where P's curve puts the tile edges after the
++ * camera moved dy (P's edge at u lands at u - dy)? Any step size. */
++static int ff1_air_fits(const Ff1Frame *P, const Ff1Frame *F, int dy) {
++    float yp[48], wp[48], yf[48], wf[48], up[48];
+     int np = 0, nf = 0;
+     ff1_air_sorted(P, yp, wp, &np);
+     ff1_air_sorted(F, yf, wf, &nf);
+     if (np < 10 || nf < 10) return 0;
+-    int same = 0, mid = 0, tot = 0;
++    for (int i = 0; i < np; i++) up[i] = 16.f * (float)i;
++    int ok = 0, tot = 0;
+     for (int i = 1; i < nf - 1; i++) {
+         tot++;
+-        for (int j = 0; j < np; j++) if (fabsf(yf[i] - yp[j]) <= 1.f) { same++; break; }
+-        for (int j = 0; j + 1 < np; j++)
+-            if (fabsf(yf[i] - 0.5f * (yp[j] + yp[j + 1])) <= 1.5f && yp[j + 1] - yp[j] >= 4.f) { mid++; break; }
+-    }
+-    if (same * 10 >= tot * 9) { *ychg = 0; return 1; }
+-    if (mid * 10 >= tot * 8) {
+-        *ychg = 1;
+-        const float a = yp[0] > yf[0] ? yp[0] : yf[0];   /* patch 0024: the A rows' top edge */
+-        if (fabsf(a - s_ff1_air_ytopA) > 0.5f) s_ff1_air_ytopA = a;
+-        return 1;
++        for (int j = -1; j <= np; j++) {
++            const float u = 16.f * (float)j - (float)dy;
++            if (u < 0.f || u > up[np - 1]) continue;
++            if (fabsf(yf[i] - ff1_air_lerp(u, up, yp, np)) <= 1.5f) { ok++; break; }
++        }
+     }
+-    return 0;
++    return tot > 0 && ok * 10 >= tot * 8;
+ }
+ /* The camera move P -> F (world px), from the camera read at each FILL; which of
+  * the two reads belongs to the drawn picture is chosen by the rows (a vertical
+  * half-tile move changes the rows, none leaves them). */
+ static int ff1_air_move(const Ff1Frame *P, const Ff1Frame *F, int *dx, int *dy) {
+-    int ychg = 0;
+-    if (!ff1_air_cruise(P, F, &ychg)) { s_ff1as.notcruise++; return 0; }
++    /* patch 0025: steps of 4 (half speed) or 8 px; the rows must fit the move */
+     const uint32_t c[2][2] = { { P->acam, F->acam }, { P->acam_prev, F->acam_prev } };
++    int any = 0;
+     for (int k = 0; k < 2; k++) {
+         const int mx = ff1_air_wrap((int)(c[k][1] & 0xFFFF) - (int)(c[k][0] & 0xFFFF));
+         const int my = ff1_air_wrap((int)(c[k][1] >> 16) - (int)(c[k][0] >> 16));
+-        if ((mx != 0 && mx != 8 && mx != -8) || (my != 0 && my != 8 && my != -8)) continue;
+-        if ((my != 0) != (ychg != 0)) continue;
++        const int ax = mx < 0 ? -mx : mx, ay = my < 0 ? -my : my;
++        if ((ax != 0 && ax != 4 && ax != 8) || (ay != 0 && ay != 4 && ay != 8)) continue;
++        any = 1;
++        if (!ff1_air_fits(P, F, my)) continue;
+         *dx = mx; *dy = my;
+         if (k == 0) s_ff1as.now++; else s_ff1as.prev++;
++        const int m = ax > ay ? ax : ay;
++        s_ff1_air_steps[m == 0 ? 0 : m == 4 ? 1 : 2]++;
++        if ((c[k][1] >> 16 & 15) == 0) {             /* the haze reference: rows on the grid */
++            float yf[48], wf[48];
++            int nf = 0;
++            ff1_air_sorted(F, yf, wf, &nf);
++            if (nf >= 10) { for (int i = 0; i < nf; i++) s_ff1_air_refy[i] = yf[i]; s_ff1_air_refn = nf; }
++        }
+         return 1;
+     }
+-    s_ff1as.none++;
++    if (any) s_ff1as.notcruise++; else s_ff1as.none++;
+     return 0;
+ }
+ 
+@@ -11120,8 +11133,9 @@
+                         (unsigned long long)s_ff1_cam_steps, (double)s_ff1_cam_maxlag, (unsigned long long)s_ff1_cam_cuts);
+             if (s_ff1as.pairs || s_ff1as.notcruise || s_ff1as.none)   /* patch 0023 */
+                 fprintf(stdout, "psxrecomp: FF1 airship: pairs %llu (still %llu), camera read now %llu / prev %llu / "
+-                        "no fit %llu, not cruising %llu\n", s_ff1as.pairs, s_ff1as.still, s_ff1as.now, s_ff1as.prev,
+-                        s_ff1as.none, s_ff1as.notcruise);
++                        "no fit %llu, not cruising %llu; steps 0/4/8 px: %llu/%llu/%llu\n", s_ff1as.pairs, s_ff1as.still,
++                        s_ff1as.now, s_ff1as.prev, s_ff1as.none, s_ff1as.notcruise,
++                        s_ff1_air_steps[0], s_ff1_air_steps[1], s_ff1_air_steps[2]);
+             if (s_ff1_flashes)
+                 fprintf(stdout, "psxrecomp: FF1 calm poison flash: %llu flash steps, strength %.2f\n",
+                         (unsigned long long)s_ff1_flashes, (double)s_ff1_tint_s);

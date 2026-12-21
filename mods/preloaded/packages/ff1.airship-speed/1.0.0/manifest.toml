@@ -1,0 +1,22 @@
+format_version = 5
+id = "ff1.airship-speed"
+version = "1.0.0"
+name = "Airship: Half Speed"
+author = "FF1OriginsRecomp"
+description = "The airship flies at half speed: 4 pixels a step instead of 8, so the ground moves half as fast on screen."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "airship-half-speed"
+name = "Airship: Half Speed"
+description = "Off by default. The airship moves 4 pixels a step instead of 8, so the ground glides half as fast (less motion blur on a monitor; flights take twice as long). Walking, running and the ship are unchanged. Applies on the next launch."
+group = "Gameplay"
+default_enabled = false
+
+[[plugin]]
+feature = "airship-half-speed"
+id = "ff1.airship-speed"
