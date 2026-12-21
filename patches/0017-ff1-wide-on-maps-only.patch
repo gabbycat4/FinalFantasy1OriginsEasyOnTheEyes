@@ -1,0 +1,52 @@
+--- a/runtime/src/gpu.c	2026-12-21 01:44:53.070000000 +0000
++++ b/runtime/src/gpu.c	2026-12-21 01:44:53.071000000 +0000
+@@ -8041,11 +8041,49 @@
+     if (n++ == 0) fprintf(stdout, "psxrecomp: FF1 widescreen: border bars not drawn\n");
+     return 1;
+ }
++/* FF1 widescreen scenes (v1.1 W5a). Wide only where the game drew a map:
++ * a picture counts as a map picture when it has at least 64 16x16 tiles
++ * (GP0 7Ch/7Dh) between two full-buffer fills (256x240 or more). World map,
++ * ship, canoe, towns, castles, caves and text boxes over them have hundreds;
++ * battles, menus, films, the airship's tilted plane (2Ch quads) and the
++ * battle-start strips have none. The answer changes only after 2 pictures in
++ * a row agree, so one odd picture cannot flip it; a change at a fade happens
++ * on black. Registered as the framework's world-scene predicate when
++ * PSX_FF1_WIDE_SCENES=1 (the Widescreen switch sets it). */
++static uint32_t s_ff1ws_tiles = 0;
++static int s_ff1ws_wide = 0, s_ff1ws_run = 0, s_ff1ws_reg = -1;
++static unsigned long long s_ff1ws_changes = 0;
++static int ff1_wide_scene(void) { return s_ff1ws_wide; }
++static void ff1_wide_scene_note(uint8_t op) {
++    if (s_ff1ws_reg < 0) {
++        const char *e = getenv("PSX_FF1_WIDE_SCENES");
++        s_ff1ws_reg = (e && e[0] == '1') ? 1 : 0;
++        if (s_ff1ws_reg) {
++            psx_mod_set_world_scene_predicate(ff1_wide_scene);
++            fprintf(stdout, "psxrecomp: FF1 widescreen: wide on maps only\n");
++        }
++    }
++    if (!s_ff1ws_reg) return;
++    if (op == 0x7C || op == 0x7D) { s_ff1ws_tiles++; return; }
++    if (op != 0x02) return;
++    const uint32_t w = gp0_cmd_buf[2] & 0x3FFu, h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
++    if (w < 256 || h < 240) return;
++    const int map = s_ff1ws_tiles >= 64;
++    s_ff1ws_tiles = 0;
++    if (map == s_ff1ws_wide) { s_ff1ws_run = 0; return; }
++    if (++s_ff1ws_run < 2) return;
++    s_ff1ws_run = 0;
++    s_ff1ws_wide = map;
++    if (s_ff1ws_changes++ % 100 == 0)
++        fprintf(stdout, "psxrecomp: FF1 widescreen: now %s (%llu changes)\n",
++                map ? "wide (map)" : "4:3", s_ff1ws_changes);
++}
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
+     ff1l_note_cmd(opcode);
++    ff1_wide_scene_note(opcode);
+     if (ff1_poison_skip(opcode)) return;
+     if (ff1_crit_skip(opcode)) return;
+     if (ff1_wide_bar_skip(opcode)) return;

@@ -601,3 +601,11 @@ OPEN for widescreen: (1) airship: sides show the tilted plane's jumping edge and
   flash + battles + menus go 4:3 (full-2D classifier): decide per scene with gpu_ws_set_native_scene_predicate; (3) THE BIG ONE:
   Smooth Motion (in-betweens), Gentle Camera, Still Softening do not apply to the wide picture yet (present_wide_fbo_impl);
   (4) ship 'wonky' (Dec 20 note); (5) water animation rate.
+
+## v1.1 W5a (Dec 20 ~21:05, Claude): patches/0017-ff1-wide-on-maps-only.patch + plugin change, NOT BUILT
+gpu.c ff1_wide_scene_note: counts GP0 7Ch/7Dh tiles between full-buffer fills (>= 256x240); a picture with >= 64 tiles = map. The
+answer flips only after 2 pictures in a row agree. Registered as psx_mod_set_world_scene_predicate when PSX_FF1_WIDE_SCENES=1
+(world scene => game mode, not 2D-only => wide; otherwise native 4:3). The Widescreen plugin now sets PSX_FF1_WIDE_SCENES=1 instead
+of PSX_WS_FORCE_2D=1. Expected: world map, ship, canoe, towns, castles, caves wide; battles, battle start, menus, films, AIRSHIP 4:3
+(its plane is 2Ch quads, no tiles). Log: 'FF1 widescreen: wide on maps only', 'now wide (map)' / 'now 4:3' every 100 changes.
+W5a RESULT (user 20:51, run-w5a.log): all checks fine (maps wide; airship, battles, battle start, menus 4:3; doors, text boxes clean).

@@ -51,3 +51,24 @@ STARTING PROMPT FOR THE NEXT CHAT
 "Read ~/Projects/FF1Origins_HANDOFF_Dec20_2026.txt, then the files it names. Ask for access to ~/Projects.
  Goal: FF1 Origins v1.1, next: Calm Battle Start, then Reduce Random Battles. One step at a time, measure before changing;
  I run the builds and git (fish). Give me every command with its full cd path."
+
+=====================================================================
+UPDATE Dec 20 2026, evening: WIDESCREEN (plan section WIDESCREEN), second v1.1 chat
+=====================================================================
+DONE (all tested by her, "incredible"): Step 0 repo repair (psxrecomp pointer d880ed91, pushed). Switch "Widescreen 16:9 (test)",
+default OFF, package ff1.widescreen:
+- framework native-wide (psx_mod_set_fixed_display_aspect 16:9), picture 342x240 = exactly 16:9 on her 1080p XG270s.
+- patch 0015 + 0016: the game's four black 8 px border bars are not drawn while native-wide is active.
+- src/ff1_widescreen.c (VBlank plugin): 11 code words make towns/castles/caves draw 24 columns (W3) and 5 make townspeople show
+  12 tiles either side (W4); re-applied after every overlay load, guarded by anchor words.
+- patch 0017: wide only on pictures with >= 64 map tiles (world map, ship, canoe, towns, castles, caves); battles, battle start,
+  menus, films and the AIRSHIP stay 4:3.
+- tools/ff1_measure.py wideshots (wide_shot pictures + wide_full).
+NEXT (her order): THE BIG ONE: Smooth Motion in-betweens, Gentle Camera, Still Softening on the wide picture. Today they live in
+  gpu_gl_renderer.c present_vram_impl (4:3 path, 256x240 canonical snapshots); the wide picture is shown by present_wide_fbo_impl
+  from s_wide_tex/s_wide_fbo (native-wide compositor, draws mirrored with +43 px offset). Layer snapshots must come from the wide
+  surface (342 wide), compose/soften/camera at 342x240, and present through the wide path. Then: airship wide (plane + sky), Calm
+  Battle Start, ship 'wonky', water animation rate, Reduce Random Battles, in-game menu, README, v1.1 release.
+STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
+ and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: Smooth Motion, Gentle Camera and Still Softening on
+ the widescreen picture. One step at a time, measure before changing; I run the builds and git (fish). Every command with its full cd path."
