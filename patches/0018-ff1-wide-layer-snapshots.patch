@@ -1,0 +1,215 @@
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10060,6 +10060,12 @@
+     int people_move, people_lag;
+     float cx, cy;                                /* patch 0012: shown map minus real map, px */
+     int tint; float ta;                          /* patch 0005: poison green (0 none), shown tint 0..1 */
++    /* patch 0018 (widescreen W6a): the same layers taken from the native-wide
++     * picture, g_wide_w wide; wok[i] = layer i has a wide copy. Not used for
++     * the picture yet: measured and checked only. */
++    GLuint wtex[FF1_MAX_LAYERS], wfbo[FF1_MAX_LAYERS];
++    int    wtw[FF1_MAX_LAYERS], wth[FF1_MAX_LAYERS], wok[FF1_MAX_LAYERS];
++    int    ww, woff;                             /* wide width and the 4:3 frame's offset in it */
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10128,12 +10134,69 @@
+     return *cache;
+ }
+ 
++/* patch 0018 (widescreen W6a). In native-wide the shown picture is the wide
++ * surface, but during a frame its CENTRE is not current: draws that lie only
++ * inside the 4:3 frame are not mirrored there (the wide fast path), and the
++ * present copies the hr surface's 4:3 frame over the centre (wide_blit_center).
++ * So a wide layer = the wide surface's columns 0..g_wide_w (margins right)
++ * + the hr surface's 4:3 frame copied to g_wide_off (centre right), exactly
++ * what the present would show at that moment. Queued mirrors land first. */
++static struct {
++    unsigned long long snaps, no_wide, no_surf, size, scale, view;
++    unsigned long long checks, bad, bad_px, max_px, logged;
++} s_ff1w;
++static int s_ff1w_check = -1, s_ff1w_dumps = 0;
++static int ff1_wide_surface(const Ff1Frame *F) {
++    if (g_wide_w <= 0 || s_hiw) { s_ff1w.no_wide++; return -1; }
++    if (view_enabled) { s_ff1w.view++; return -1; }
++    const int i = wide_index_existing(F->x);
++    if (i < 0 || !s_wide_tex[i] || !s_wide_fbo[i]) { s_ff1w.no_surf++; return -1; }
++    if (g_wide_w - 2 * g_wide_off != F->w || g_wide_off <= 0) { s_ff1w.size++; return -1; }
++    if (s_wide_as[i] != F->scale) { s_ff1w.scale++; return -1; }
++    return i;
++}
++/* Copy the wide picture of F (rows F->y .. F->y + F->h) into dst_fbo, which is
++ * g_wide_w * S x F->h * S. Framebuffer bindings and scissor are the caller's. */
++static void ff1_wide_copy(const Ff1Frame *F, int si, GLuint dst_fbo) {
++    const int S = F->scale, WW = g_wide_w * S, H = F->h * S;
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_wide_fbo[si]);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, dst_fbo);
++    p_glBlitFramebuffer(0, F->y * S, WW, F->y * S + H, 0, 0, WW, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    if (wide_center_is_canonical()) {
++        p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
++        p_glBlitFramebuffer(F->x * S, F->y * S, (F->x + F->w) * S, F->y * S + H,
++                            g_wide_off * S, 0, (g_wide_off + F->w) * S, H,
++                            GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    }
++}
++static void ff1_wide_alloc(GLuint *tex, GLuint *fbo, int *tw, int *th, int W, int H) {
++    if (*tex && *tw == W && *th == H) return;
++    if (*fbo) p_glDeleteFramebuffers(1, fbo);
++    if (*tex) glDeleteTextures(1, tex);
++    *tex = make_tex(GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE);
++    p_glGenFramebuffers(1, fbo);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, *fbo);
++    p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
++    *tw = W; *th = H;
++}
++/* Layer i's wide copy (inside ff1_snap: batches and queued mirrors flushed). */
++static void ff1_wide_snap(Ff1Frame *F, int i) {
++    F->wok[i] = 0;
++    const int si = ff1_wide_surface(F);
++    if (si < 0) return;
++    ff1_wide_alloc(&F->wtex[i], &F->wfbo[i], &F->wtw[i], &F->wth[i], g_wide_w * F->scale, F->h * F->scale);
++    ff1_wide_copy(F, si, F->wfbo[i]);
++    F->wok[i] = 1; F->ww = g_wide_w; F->woff = g_wide_off;
++    s_ff1w.snaps++;
++}
++
+ /* Copy the hr surface's rect of F into layer i (render thread, batches flushed). */
+ static void ff1_snap(Ff1Frame *F, int i) {
+     const int S = F->scale, W = F->w * S, H = F->h * S;
+     flush_flat_batch();
+     flush_tex_batch();
+     flush_cpu_upload();
++    if (g_wide_w > 0) hiw_flush_queue();   /* patch 0018: queued wide mirrors land first */
+     GLint tex_prev = 0, rd_prev = 0, dr_prev = 0;
+     glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_prev);
+     glGetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &rd_prev);
+@@ -10153,6 +10216,7 @@
+     p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, F->fbo[i]);
+     p_glBlitFramebuffer(F->x * S, F->y * S, F->x * S + W, F->y * S + H, 0, 0, W, H,
+                         GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    ff1_wide_snap(F, i);   /* patch 0018 */
+     p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd_prev);
+     p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, (GLuint)dr_prev);
+     if (sc) glEnable(GL_SCISSOR_TEST);
+@@ -10946,6 +11010,110 @@
+  * disp_y+disp_h] region into the letterbox, V-flipped like present_vram (FBO y
+  * bottom-origin → window top). Returns 0 if there's no wide surface for base_x
+  * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
++/* patch 0018 (W6a) check: PSX_FF1_WIDE_CHECK=1. Every 60th wide present, the
++ * wide layer copy of the frame being shown is made once more just before the
++ * present's own centre copy, and compared with the wide surface after it (RGB,
++ * at full scale): must be 0 differing pixels, else the copy's place is wrong.
++ * PSX_FF1_WIDE_DUMP=dir also writes 3 frames' wide layers as 1x PPM pictures
++ * (ff1w-<frame>-L<i>.ppm, ff1w-<frame>-shown.ppm). Nothing shown changes. */
++static GLuint s_ff1w_ctex = 0, s_ff1w_cfbo = 0;
++static int s_ff1w_ctw = 0, s_ff1w_cth = 0;
++static uint8_t *s_ff1w_a = NULL, *s_ff1w_b = NULL;
++static size_t s_ff1w_cap = 0;
++static unsigned long long s_ff1w_presents = 0;
++static void ff1_wide_read(GLuint fbo, int x, int y, int w, int h, uint8_t *dst) {
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, fbo);
++    glPixelStorei(GL_PACK_ALIGNMENT, 1);
++    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
++}
++static void ff1_wide_ppm(const char *dir, unsigned long long id, const char *tag, const uint8_t *px, int W, int H, int S) {
++    char path[600];
++    snprintf(path, sizeof path, "%s/ff1w-%llu-%s.ppm", dir, id, tag);
++    FILE *f = fopen(path, "wb");
++    if (!f) return;
++    const int w = W / S, h = H / S;
++    fprintf(f, "P6\n%d %d\n255\n", w, h);
++    for (int r = 0; r < h; r++)
++        for (int c = 0; c < w; c++) {
++            const uint8_t *q = px + ((size_t)(r * S) * W + (size_t)(c * S)) * 4;
++            fputc(q[0], f); fputc(q[1], f); fputc(q[2], f);
++        }
++    fclose(f);
++}
++static Ff1Frame *ff1_wide_check_frame(int disp_x, int disp_y) {
++    if (s_ff1w_check < 0) { const char *e = getenv("PSX_FF1_WIDE_CHECK"); s_ff1w_check = e && e[0] == '1'; }
++    if (!s_ff1w_check) return NULL;
++    if ((s_ff1w_presents++ % 60) != 30) return NULL;
++    Ff1Frame *F = NULL;
++    for (int i = 0; i < FF1_FRAMES; i++) {
++        Ff1Frame *C = &s_ff1f[i];
++        if (C->state == 1 && C->x == disp_x && C->y == disp_y && (!F || C->id > F->id)) F = C;
++    }
++    return F;
++}
++/* Before wide_blit_center: the check copy. Returns 1 when one was made. */
++static int ff1_wide_check_pre(Ff1Frame *F) {
++    if (!F) return 0;
++    const int si = ff1_wide_surface(F);
++    if (si < 0) return 0;
++    GLint rd = 0, dr = 0;
++    glGetIntegerv(0x8CAA, &rd); glGetIntegerv(0x8CA6, &dr);
++    const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
++    glDisable(GL_SCISSOR_TEST);
++    ff1_wide_alloc(&s_ff1w_ctex, &s_ff1w_cfbo, &s_ff1w_ctw, &s_ff1w_cth, g_wide_w * F->scale, F->h * F->scale);
++    ff1_wide_copy(F, si, s_ff1w_cfbo);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, (GLuint)dr);
++    if (sc) glEnable(GL_SCISSOR_TEST);
++    return 1;
++}
++/* After wide_blit_center: compare, log, maybe dump. */
++static void ff1_wide_check_post(Ff1Frame *F, GLuint wide_fbo) {
++    const int S = F->scale, W = g_wide_w * S, H = F->h * S;
++    const size_t need = (size_t)W * H * 4;
++    if (need > s_ff1w_cap) {
++        free(s_ff1w_a); free(s_ff1w_b);
++        s_ff1w_a = malloc(need); s_ff1w_b = malloc(need);
++        s_ff1w_cap = (s_ff1w_a && s_ff1w_b) ? need : 0;
++        if (!s_ff1w_cap) return;
++    }
++    GLint rd = 0;
++    glGetIntegerv(0x8CAA, &rd);
++    ff1_wide_read(s_ff1w_cfbo, 0, 0, W, H, s_ff1w_a);
++    ff1_wide_read(wide_fbo, 0, F->y * S, W, H, s_ff1w_b);
++    unsigned long long bad = 0;
++    for (size_t k = 0; k < (size_t)W * H; k++) {
++        const uint8_t *a = s_ff1w_a + k * 4, *b = s_ff1w_b + k * 4;
++        if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) bad++;
++    }
++    s_ff1w.checks++;
++    if (bad) { s_ff1w.bad++; s_ff1w.bad_px += bad; }
++    if (bad > s_ff1w.max_px) s_ff1w.max_px = bad;
++    const char *dir = getenv("PSX_FF1_WIDE_DUMP");
++    if (dir && dir[0] && s_ff1w.checks >= 3 && s_ff1w_dumps < 3) {
++        s_ff1w_dumps++;
++        ff1_wide_ppm(dir, (unsigned long long)F->id, "shown", s_ff1w_b, W, H, S);
++        for (int i = 0; i < F->n && i < FF1_MAX_LAYERS; i++) {
++            if (!F->wok[i]) continue;
++            char tag[16]; snprintf(tag, sizeof tag, "L%d", i);
++            ff1_wide_read(F->wfbo[i], 0, 0, W, H, s_ff1w_a);
++            ff1_wide_ppm(dir, (unsigned long long)F->id, tag, s_ff1w_a, W, H, S);
++        }
++        fprintf(stdout, "psxrecomp: FF1 wide check: frame %llu dumped (%d layers, cls", (unsigned long long)F->id, F->n);
++        for (int i = 0; i < F->n && i < FF1_MAX_LAYERS; i++) fprintf(stdout, " %d%s", F->cls[i], F->wok[i] ? "" : "-");
++        fprintf(stdout, ") to %s\n", dir);
++    }
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd);
++    if (s_ff1w.checks == 1 || s_ff1w.checks % 30 == 0)
++        fprintf(stdout, "psxrecomp: FF1 wide check: %llu checks, %llu with differences (%llu px, most %llu of %d); "
++                "wide layers %llu, not taken: no wide %llu, no surface %llu, size %llu, scale %llu, view %llu; "
++                "scale %d, wide %d, offset %d, fast centre %d\n",
++                s_ff1w.checks, s_ff1w.bad, s_ff1w.bad_px, s_ff1w.max_px, W * H,
++                s_ff1w.snaps, s_ff1w.no_wide, s_ff1w.no_surf, s_ff1w.size, s_ff1w.scale, s_ff1w.view,
++                S, g_wide_w, g_wide_off, wide_center_is_canonical());
++    fflush(stdout);
++}
++
+ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear) {
+     if (rth_record_mode()) {
+         /* The caller falls back to the CPU path on 0: answer from the mirror. */
+@@ -11001,7 +11169,10 @@
+     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
+     int lx, ly, lw, lh;
+     letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
++    Ff1Frame *ff1w_F = ff1_wide_check_frame(disp_x, disp_y);   /* patch 0018 */
++    const int ff1w_on = ff1_wide_check_pre(ff1w_F);
+     wide_blit_center(fbo, disp_x, disp_y, disp_h);   /* fast-path: authoritative centre */
++    if (ff1w_on) ff1_wide_check_post(ff1w_F, fbo);
+ 
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);

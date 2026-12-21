@@ -72,3 +72,27 @@ NEXT (her order): THE BIG ONE: Smooth Motion in-betweens, Gentle Camera, Still S
 STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
  and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: Smooth Motion, Gentle Camera and Still Softening on
  the widescreen picture. One step at a time, measure before changing; I run the builds and git (fish). Every command with its full cd path."
+
+=====================================================================
+UPDATE Dec 20 2026, late evening (third v1.1 chat): W6 + title
+=====================================================================
+DONE, all built and tested by her:
+- patch 0018: wide layer snapshots (wide surface margins + hr 4:3 centre at +43; queued mirrors flushed). Checked: 0 px different.
+- patch 0019: Smooth Motion in-betweens, Gentle Camera, people, poison tint and Still Softening on the WIDE picture
+  (ff1_wide_present in present_wide_fbo_impl; ff1_compose_w). No bars in wide: edge fill from the next game picture (leading)
+  and the last shown picture (history, trailing). PSX_FF1_WIDE_SMOOTH=0 = off. She: 'looked good, nothing at the edges'.
+- patch 0020: SHIP DOUBLE IMAGE fixed (open water: vote near-ties -2 vs +14 -> take the one closest to the last move).
+- patches 0021 + 0022: TITLE SCREEN WIDE (white full fill or the logo rect, no tiles; wide at once at the white fill).
+  PSX_FF1_WIDE_TITLE=0 = 4:3.
+- build-dev is from Dec 20 19:57 (W2a era, PSX_WS_FORCE_2D): fine for gpudumps, CANNOT load release-build save states; its quick
+  slot 0 save overwrote saves/openbios/state_80010EE4_slot00.pst (title screen now). Rebuild build-dev before measuring new code.
+OPEN (her order after this): AIRSHIP (wide + smooth; FF2's Mode 7 ideas, see notes W1 'AIRSHIP' and the FF2 answer below),
+  Calm Battle Start, water animation rate, ship 'two BEGINs per picture' stretches (notes 'SHIP'), Reduce Random Battles,
+  in-game menu, README, v1.1 release.
+AIRSHIP ANSWER GIVEN (Dec 20): wide is possible two ways: (a) make the game draw more quads per row + a wider sky (W3-style), still
+  the grainy console picture; (b) our own redraw of the ground on the GPU from the world map + tile sheet (FF2 README 'In the
+  airship'): sharp, averaged, 240 Hz, eased, wide for free. FF2 is SNES Mode 7 (zoom per line from HDMA); FF1 has the game's own
+  software perspective -> zoom per row / camera must be measured from the quads or found in RAM first. Same licence, her code.
+STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
+ and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: the airship (measure first). One step at a time,
+ measure before changing; I run the builds and git (fish). Every command with its full cd path."

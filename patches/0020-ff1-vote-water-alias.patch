@@ -1,0 +1,53 @@
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -7845,6 +7845,8 @@
+ static Ff1Tile s_ff1l_cur[FF1L_MAXT], s_ff1l_prev[FF1L_MAXT];
+ static int s_ff1l_ncur = 0, s_ff1l_nprev = 0;
+ static uint16_t s_ff1l_votes[(2 * FF1L_R + 1) * (2 * FF1L_R + 1)];
++static int s_ff1l_lastx = 0, s_ff1l_lasty = 0;   /* patch 0020: the last sure move */
++static uint64_t s_ff1l_alias = 0;                 /* patch 0020: times a near-tie was decided by it */
+ static void ff1l_vote_and_send(void) {
+     int bx = 0, by = 0, best = 0, ok = 0;
+     if (s_ff1l_ncur >= 32 && s_ff1l_nprev >= 32) {
+@@ -7870,9 +7872,28 @@
+         }
+         for (int k = 0; k < (2 * FF1L_R + 1) * (2 * FF1L_R + 1); k++)
+             if (s_ff1l_votes[k] > best) { best = s_ff1l_votes[k]; bx = k % (2 * FF1L_R + 1) - FF1L_R; by = k / (2 * FF1L_R + 1) - FF1L_R; }
++        /* patch 0020: on open water every tile has the same picture, so the real
++         * move and the real move +-16 (one tile) get (almost) the same votes, and
++         * a sailing ship's -2 often lost to +14 (camera-ship.csv, Dec 20): the
++         * in-betweens then slid the map 3.5 / 7 / 10.5 px the wrong way (the
++         * ship's double image). Among offsets with at least 90 % of the best
++         * vote, take the one closest to the last sure move, then the smallest. */
++        {
++            int cbx = bx, cby = by, cd = 1 << 30, cm = 1 << 30;
++            for (int k = 0; k < (2 * FF1L_R + 1) * (2 * FF1L_R + 1); k++) {
++                if (!best || s_ff1l_votes[k] * 10 < best * 9) continue;
++                const int kx = k % (2 * FF1L_R + 1) - FF1L_R, ky = k / (2 * FF1L_R + 1) - FF1L_R;
++                const int d = abs(kx - s_ff1l_lastx) + abs(ky - s_ff1l_lasty), mg = abs(kx) + abs(ky);
++                if (d < cd || (d == cd && mg < cm)) { cd = d; cm = mg; cbx = kx; cby = ky; }
++            }
++            if (cbx != bx || cby != by) s_ff1l_alias++;
++            bx = cbx; by = cby;
++            best = s_ff1l_votes[(by + FF1L_R) * (2 * FF1L_R + 1) + bx + FF1L_R];
++        }
+         const int n = s_ff1l_ncur < s_ff1l_nprev ? s_ff1l_ncur : s_ff1l_nprev;
+         ok = best * 10 >= n * 7;   /* at least 70% of the tiles agree */
+     }
++    if (ok) { s_ff1l_lastx = bx; s_ff1l_lasty = by; } else { s_ff1l_lastx = s_ff1l_lasty = 0; }   /* patch 0020 */
+     if (ok) s_ff1l_moves++; else s_ff1l_cuts++;
+     gr_ff1_layer_mark(2, bx, by, ok, 0);
+     memcpy(s_ff1l_prev, s_ff1l_cur, sizeof(Ff1Tile) * (size_t)s_ff1l_ncur);
+@@ -7900,10 +7921,10 @@
+             s_ff1l_ncur = 0;
+             if (++s_ff1l_frames % 600 == 0)
+                 fprintf(stdout, "psxrecomp: FF1 layers: frames %llu, layer changes %llu, map tiles %llu, "
+-                        "moves %llu, cuts %llu\n",
++                        "moves %llu, cuts %llu, near-ties decided %llu\n",
+                         (unsigned long long)s_ff1l_frames, (unsigned long long)s_ff1l_marks,
+                         (unsigned long long)s_ff1l_tiles, (unsigned long long)s_ff1l_moves,
+-                        (unsigned long long)s_ff1l_cuts);
++                        (unsigned long long)s_ff1l_cuts, (unsigned long long)s_ff1l_alias);
+             return;
+         }
+     }

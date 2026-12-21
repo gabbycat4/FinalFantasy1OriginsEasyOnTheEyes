@@ -1,0 +1,36 @@
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -8076,9 +8076,13 @@
+ /* patch 0021: the TITLE screen is wide too (user wish, Dec 20). It is a white
+  * full-buffer fill + 5 textured rects (GP0 64h); one is the logo, always at
+  * (15,37) size 227x95 (gpudump-20261220-220516). Its white fill is widened by
+- * the framework, the logo, slots and text box stay in the middle. 
++ * the framework, the logo, slots and text box stay in the middle. The intro
++ * before it (the line sweeping in) uses the same white fill without the logo
++ * (gpudump-20261220-222412: black, then white at once), so the rule is a white
++ * full fill (or the logo) and no map tiles, and it turns wide AT the white
++ * fill: no white picture is ever shown with black side bars.
+  * PSX_FF1_WIDE_TITLE=0 keeps it 4:3. */
+-static int s_ff1ws_logo = 0, s_ff1ws_title = -1;
++static int s_ff1ws_logo = 0, s_ff1ws_title = -1, s_ff1ws_white = 0;
+ static unsigned long long s_ff1ws_changes = 0;
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+@@ -8104,10 +8108,16 @@
+         s_ff1ws_title = !(e && e[0] == '0');
+         fprintf(stdout, "psxrecomp: FF1 widescreen: title screen %s\n", s_ff1ws_title ? "wide" : "4:3");
+     }
+-    const int title = s_ff1ws_title && s_ff1ws_logo && s_ff1ws_tiles == 0;
++    const int title = s_ff1ws_title && (s_ff1ws_logo || s_ff1ws_white) && s_ff1ws_tiles == 0;
+     const int map = s_ff1ws_tiles >= 64 || title;
+     s_ff1ws_tiles = 0;
+     s_ff1ws_logo = 0;
++    s_ff1ws_white = s_ff1ws_title && (gp0_cmd_buf[0] & 0xFFFFFFu) == 0xFFFFFFu;   /* this new picture */
++    if (s_ff1ws_white && !s_ff1ws_wide) {             /* the title's white: wide at once */
++        s_ff1ws_wide = 1; s_ff1ws_run = 0;
++        fprintf(stdout, "psxrecomp: FF1 widescreen: now wide (title, white fill) (%llu changes)\n", ++s_ff1ws_changes);
++        return;
++    }
+     if (map == s_ff1ws_wide) { s_ff1ws_run = 0; return; }
+     if (++s_ff1ws_run < 2) return;
+     s_ff1ws_run = 0;

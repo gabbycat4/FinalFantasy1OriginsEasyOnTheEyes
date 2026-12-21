@@ -609,3 +609,101 @@ answer flips only after 2 pictures in a row agree. Registered as psx_mod_set_wor
 of PSX_WS_FORCE_2D=1. Expected: world map, ship, canoe, towns, castles, caves wide; battles, battle start, menus, films, AIRSHIP 4:3
 (its plane is 2Ch quads, no tiles). Log: 'FF1 widescreen: wide on maps only', 'now wide (map)' / 'now 4:3' every 100 changes.
 W5a RESULT (user 20:51, run-w5a.log): all checks fine (maps wide; airship, battles, battle start, menus 4:3; doors, text boxes clean).
+
+POSSIBILITIES (user, Dec 20 20:55), after the 240 Hz-on-wide work:
+- SOFT SIDE FILL for 4:3 pictures in widescreen (menus, title screen, battles, films?): instead of pure black side bars, a dark, blurred,
+  low-contrast continuation of the picture's own edge columns (no hard bright-to-black line). Small job in the present path.
+- REAL WIDESCREEN BATTLES: battle = framed window 240x148 at (8,8) (crit-flash measurement), enemies left, party right, command windows
+  below. Would need: widen/extend the painted backdrop (gentle side stretch or extension, never stretch sprites), move enemies left and
+  party right, widen or centre the frame and windows, and make spell/attack effects follow their targets. Measure first (gpudump in a
+  battle). Bigger than W3. Decide after she has played with the rest.
+- Menus and title screen have no wider content: keep 4:3 (+ soft side fill).
+
+## v1.1 W6 (Dec 20 ~21:15, Claude): Smooth Motion / Gentle Camera / Still Softening on the WIDE picture. Reading first.
+- Present: native-wide takes present_wide_fbo_impl BEFORE present_vram_impl, so ff1_on_present (patch 0003) never runs in wide:
+  frames stay state 1, no in-betweens, camera, softening. All composing is in the main GL context (the present thread only
+  blits a finished slot), so the wide FBOs can be read there.
+- Scale: wide surfaces are allocated at s_out_scale; outside the windowed hi-res mode (s_hiw, which our layers refuse anyway)
+  s_hr_scale == s_out_scale, so a wide layer has the same 4x as today's layers (1/4 px = 1 internal px). A dynamic-resolution
+  step could make s_wide_as differ: counted, layer refused.
+- CATCH: the wide FAST PATH (s_wide_fast, default 1): draws lying only inside the 4:3 frame are NOT mirrored into the wide
+  surface; the present copies the hr 4:3 frame over its centre (wide_blit_center). So DURING a frame the wide centre is stale.
+  A wide layer snapshot = wide surface columns 0..g_wide_w (margins) + hr frame copied to g_wide_off (centre).
+- Mirrors are QUEUED (wide_queue_live, PSX_GL_WIDE_QUEUE default on): hiw_flush_queue() must run before a snapshot.
+- Mapping: wide col = vram x - s_wide_base + g_wide_off (43), rows = vram rows; surface found by wide_index_existing(F->x).
+W6a: patches/0018-ff1-wide-layer-snapshots.patch (after 0017), NOT BUILT. Measuring only, nothing shown changes:
+  every layer snapshot also gets a wide copy (F->wtex/wfbo/wok, ww, woff). PSX_FF1_WIDE_CHECK=1: every 60th wide present the
+  copy is made again just before the present's centre copy and compared with the wide surface after it (must be 0 px).
+  PSX_FF1_WIDE_DUMP=dir writes 3 frames' wide layers (1x PPM). Log: 'FF1 wide check: ...' (refusal reasons, scale, wide, offset).
+  gcc -fsyntax-only -Wall -Wextra with build-release's flags (+ SDL 3.2.28 headers): no new warnings; patch --dry-run OK.
+W6a RESULT (user 21:16, run-w6a.log, measurements/w6a): 60 checks, 0 differing px (of 1,313,280 = 1368x960); 16,234 wide layers,
+  refused only 'no wide' 416 (4:3 scenes); scale 4, wide 342, offset 43, fast centre 1. Dumps (town, 3 frames): 5 layers, cls
+  1 0 1 0 1 = map layer 1 / people / map layer 2 (trees, bushes) / people over / roofs; the last layer = the shown picture exactly;
+  all 342 columns real map, people and roofs right at the sides. WIDE LAYERS ARE GOOD.
+NEXT W6b: ff1_compose (0x10275 region) + the in-between loop in present_vram_impl (ff1_on_present at ~10824) to run in the wide
+  present too: compose width ww (342) from F->wtex, person rects + woff, camera/edge logic for no bars, then soften + present
+  through the wide letterbox (present_target_quad with g_wide_w).
+W6b (Dec 20 ~21:45, Claude): patches/0019-ff1-wide-smooth-motion.patch (after 0018), NOT BUILT.
+- present_wide_fbo_impl, after the centre copy: ff1_wide_present() = present_vram_impl's FF1 part on the wide layers: ff1_on_present
+  (w = 256, final snapshot incl. its wide copy), soft step, frame N's 3 in-betweens before N+1 (pt_set_next_phase), then the game's
+  own picture COMPOSED whenever it is a wide map frame (camera trail, people, tint), shown with present_target_quad at 342 wide;
+  Still Softening pass on every wide picture. ff1_compose -> ff1_compose_w(wide, next frame N): wide layers, person rects + woff,
+  no 8 px edge rule (no bars). Present-skip waits for the softening fade (as 0011 did for 4:3). Log every 600: 'FF1 wide smooth: ...'.
+- EDGE FILL: no bars in wide, so a map shifted by camera lag (<= 3 px) + in-between (<= 3/4, run 1.5) leaves its snapshot. Shader:
+  where the shifted map uv is outside [0,1], take the NEXT game picture's last layer (leading edge, offset s - d) or the LAST SHOWN
+  wide picture (history texture, trailing edge, offset = difference of summed map moves; only within the same map stretch: frame
+  field ep = epoch, new at every cut; mx/my = summed moves). Tested offline (llvmpipe, real VS + FS text, S = 4, 342x240, random
+  world): walk right/left/up/down, run, start (leading edge): 0 wrong px with fill (8640-13680 without); diagonal 12 internal px
+  in a corner (< 1 game px).
+- PSX_FF1_WIDE_SMOOTH=0 = off (wide picture as before). Needs the Smooth Motion switch (PSX_FF1_LAYERS=1).
+- gcc -fsyntax-only -Wall -Wextra: no new warnings; patch --dry-run OK.
+W6b RESULT (user 21:34, run-w6b.log): wide in-betweens run (14610), producer waits 0, largest lag 3.50. Overall look not reported yet.
+SHIP DOUBLE IMAGE (user, boatship.mp4 = 240 fps phone, plays at 30): ship sharp ~12 pictures, then a ship-shaped ghost a few px
+  above for ~4 pictures (= one game step), repeatedly. Old ('ship wonky', Dec 20, before widescreen). Still there with
+  PSX_FF1_CAMERA=0 (user 21:38). States: slot 1 on the ship (Dec 20 21:37), slot 2 also.
+camera-ship.csv (PSX_FF1_CAMERA_LOG, 47 s sailing) shows TWO broken things:
+ (1) MOVE ALIASING on open water: every water tile has the same picture, so the vote sees real + 16k equally; moves alternate
+     -2 / +14 (and +2 / -14). +-14 is inside the +-16 limit -> accepted as SURE -> in-betweens shift the map 3.5/7/10.5 px the
+     WRONG way, then the real picture snaps back. Fix idea: among offsets with nearly the best vote, take the one closest to the
+     last move (or smallest); never a 14 when the ship sails 2.
+ (2) Long stretches (28-41 s, 46-53 s) 'not map-first, 1 layer, frame ids +2 per shown picture' (why 2/4): two BEGINs (full-
+     area FILLs) per shown picture while sailing -> the shown frame holds only what came after the 2nd fill; no in-betweens.
+     Not understood yet: needs a gpudump while sailing (both buffers? a second fill?).
+SHIP (user 21:53): with EVERY Easy on the Eyes switch off (PSX_FF1_LAYERS=0 ...) the ship sails fine -> the double image is ours.
+  build-dev cannot load release-build states ('boot_state: reject - enhancement_memory_layout_or_execution_profile_or_host_provider'),
+  so no gpudump from slot 1. NOTE: build-dev SAVED its quick slot 0 (title screen) over saves/openbios/state_80010EE4_slot00.pst.
+  Drawing list from slot 1's RAM (build-dev/ram-ship-slot01.bin, never publish): OT 0x801394CC = 02 7Cx918 2Cx4 80 00 (fill, one map
+  run of 918 tiles, the ship = 4 pieces at x 120/128 y 108/116, a VRAM copy = water animation); OT 0x801392CC = the SAME but
+  WITHOUT the 02 fill (that buffer's clear must come from elsewhere, e.g. the draw env): a lead for the 'two BEGINs per picture /
+  1 layer' stretches (camera-ship.csv), not solved. Those stretches only lose in-betweens (60 Hz), they cannot double the ship.
+SHIP FIX 1: patches/0020-ff1-vote-water-alias.patch (gpu.c, after 0019), NOT BUILT: among vote offsets with >= 90 % of the best,
+  take the one closest to the last sure move, then the smallest; log 'near-ties decided N' in the 'FF1 layers:' line.
+  gcc -fsyntax-only clean, dry-run OK.
+WISH (user 21:53, screenshot from the W2a build-dev = PSX_WS_FORCE_2D, every scene wide): the TITLE SCREEN in widescreen looked
+  good (light background widened by the framework's fill, logo + 'SLOT 1/2' + text box at their 4:3 size in the middle). Today
+  (0017) the title is 4:3 because it has no map tiles. To do: let the scene predicate also call the title screen wide (measure its
+  drawing first: gpudump on the title, build-dev needs no state for that); check fades in/out of the title and the slot menu.
+W6b VERDICT (user 21:59): widescreen with Smooth Motion / camera / softening 'looked good', nothing at the edges; only the ship
+  (water alias, fix 0020 waiting to be built and tested).
+SHIP FIX 1 RESULT (user 22:02, run-w6c.log): 'the boat worked great'. 'FF1 layers: ... moves 2094, cuts 4, near-ties decided 15'.
+  SHIP DOUBLE IMAGE SOLVED by 0020. W6 (Smooth Motion / Gentle Camera / Still Softening on the wide picture) DONE: 0018, 0019, 0020.
+NEXT (user: ready): TITLE SCREEN WIDE. Step T1 = gpudump of the title (build-dev, no state needed).
+T1 TITLE MEASURED (22:05, gpudump-20261220-220516 still title, -220539 = 150 pictures, still the title: the leave was not caught).
+  Title picture: draw env, FILL 256x240 colour FFFFFF, 5 x GP0 64h textured rects (E1 0x294): (6,220) 244x8, LOGO (15,37) 227x95,
+  (238,121) 7x8, (10,133) 237x3 = the line, (75,167) 107x9; then GP0 62h semi grey rect at (75,167) 107x9 = the cursor glow,
+  pulsing 2 levels per picture (E5 -> 00 -> 44 ...); a VRAM copy 2x1. Slot text / text box are inside the CPU-drawn textures.
+T2: patches/0021-ff1-wide-title.patch (gpu.c, after 0020), NOT BUILT: the scene predicate also says wide for a picture with the
+  logo rect (64h at 15,37 size 227x95) and 0 map tiles. PSX_FF1_WIDE_TITLE=0 = 4:3. Log: 'title screen wide' once, and
+  'now wide (title)' at every switch to it. To watch: the fade into the title (intro), leaving it (load / new game), the slot menu.
+T2 RESULT (user 22:13, run-t2.log + ~/Projects/fftitlepage.mp4): title is wide, but the sequence FLIPS: log 'now wide (title)' at
+  changes 1, 3, 5, 7 = title -> 4:3 -> title ... 4 times. The title's intro (white screen, the line sweeping in, logo appearing) has
+  pictures WITHOUT the logo rect -> shown 4:3 (pillarboxed), then wide when the logo rect appears = the visible jump she filmed.
+  Fix needs the intro's drawing: T3 = gpudump of the last 600 pictures right after the logo is complete (build-dev).
+T3 MEASURED (22:25, gpudump-20261220-222412, 600 pictures up to the finished title): 178-443 loading / black (CPU uploads A0, fills
+  000000 at 264-343), 444: WHITE fill 02FFFFFF 256x240 at once (no fade), 1 x 64h (the sweeping line) + 2 x 60h white rects;
+  628: 2 x 64h; 722: the logo, 5 x 64h + the 62h cursor glow. So the intro = white fill without the logo.
+T4: patches/0022-ff1-wide-title-intro.patch (gpu.c, after 0021), NOT BUILT: a picture with a white full fill (or the logo) and no
+  tiles = title; at a white fill the picture turns wide AT ONCE (no 2-picture wait, no white picture with bars). Log line
+  'now wide (title, white fill)'. Leaving the title goes through black, where a change cannot be seen.
+T4 RESULT (user 22:28, run-t4.log): 'seemed great'; intro + title wide, into a new game and back out: title wide again (changes 1, 3:
+  change 2 = 4:3 for the new game screen). TITLE WIDESCREEN DONE (0021 + 0022).

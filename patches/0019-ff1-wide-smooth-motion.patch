@@ -1,0 +1,321 @@
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -10066,6 +10066,9 @@
+     GLuint wtex[FF1_MAX_LAYERS], wfbo[FF1_MAX_LAYERS];
+     int    wtw[FF1_MAX_LAYERS], wth[FF1_MAX_LAYERS], wok[FF1_MAX_LAYERS];
+     int    ww, woff;                             /* wide width and the 4:3 frame's offset in it */
++    /* patch 0019: summed map moves since the last cut (screen px; a world point
++     * is shown at world + m) and that stretch's epoch */
++    float  mx, my; unsigned ep;
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10077,6 +10080,13 @@
+ static GLint    s_ff1_uNs, s_ff1_uSr, s_ff1_uSx;                      /* patch 0004 */
+ static int      s_ff1_ppl = -1;
+ static GLint    s_ff1_uEdge;                                            /* patch 0012 */
++static GLint    s_ff1_uLN, s_ff1_uLH, s_ff1_uFill, s_ff1_uNsh, s_ff1_uHsh; /* patch 0019 */
++static unsigned s_ff1_ep = 0;            /* patch 0019: map epoch, new at every cut */
++/* patch 0019: the last shown wide picture (history for the trailing edge) */
++static GLuint   s_ff1h_tex = 0, s_ff1h_fbo = 0;
++static int      s_ff1h_w = 0, s_ff1h_h = 0, s_ff1h_ok = 0;
++static float    s_ff1h_ox = 0.f, s_ff1h_oy = 0.f;
++static unsigned s_ff1h_ep = 0;
+ static GLint    s_ff1_uTint;                                            /* patch 0005 */
+ static float    s_ff1_ta = 0.f, s_ff1_tint_g = 120.f, s_ff1_tint_s = -1.f;
+ static uint64_t s_ff1_flashes = 0;
+@@ -10100,6 +10110,11 @@
+     /* patch 0012: the picture inside the black bars (uv); outside it the last
+      * snapshot is shown as it is, so a trailing map never shows under a bar */
+     "uniform vec4 u_edge;\n"
++    /* patch 0019 (wide): where the shifted map runs out of its snapshot, take the
++     * next game picture (LN, leading edge) or the last shown picture (LH,
++     * trailing edge), each at its own offset; x = LN usable, y = LH usable */
++    "uniform sampler2D LN, LH; uniform vec2 u_fill, u_nsh, u_hsh;\n"
++    "bool in01(vec2 q){ return q.x >= 0.0 && q.y >= 0.0 && q.x < 1.0 && q.y < 1.0; }\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
+     "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
+     "void lay(int i, int cls, sampler2D A, sampler2D B, inout vec4 c){\n"
+@@ -10127,6 +10142,10 @@
+     "      : u_n > 2 ? textureLod(L2, v_uv, 0.0) : u_n > 1 ? textureLod(L1, v_uv, 0.0) : textureLod(L0, v_uv, 0.0);\n"
+     "    o = c; return; }\n"
+     "  if (u_tint.y > 0.0) c.rgb = mix(c.rgb, (c.rgb + vec3(0.0, u_tint.x, 0.0)) * 0.5, u_tint.y);\n"
++    "  if ((u_fill.x > 0.5 || u_fill.y > 0.5) && !in01(v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0)))) {\n"
++    "    vec2 qn = v_uv - u_nsh, qh = v_uv - u_hsh;\n"
++    "    if (u_fill.x > 0.5 && in01(qn)) c = textureLod(LN, qn, 0.0);\n"
++    "    else if (u_fill.y > 0.5 && in01(qh)) c = textureLod(LH, qh, 0.0); }\n"
+     "  o = c; }\n";
+ 
+ static int ff1_env(int *cache, const char *name) {
+@@ -10272,8 +10291,18 @@
+  * shifts (patch 0004: lag + t * movement), else they stay as drawn. */
+ /* ex, ey = the part of (sx, sy) that is the trailing camera (patch 0012): the
+  * people stand on the map, so it moves them too. */
++/* patch 0019: wide = compose from the wide layers (P->ww wide; 4:3 x + woff);
++ * N = the next game picture (leading-edge fill, moved (nx, ny) from P), or NULL. */
++static int ff1_compose_w(const Ff1Frame *P, float sx, float sy, float ex, float ey, float t, int people, float ta,
++                         int wide, const Ff1Frame *N, float nx, float ny);
+ static int ff1_compose(const Ff1Frame *P, float sx, float sy, float ex, float ey, float t, int people, float ta) {
+-    const int W = P->w * P->scale, H = P->h * P->scale;
++    return ff1_compose_w(P, sx, sy, ex, ey, t, people, ta, 0, NULL, 0.f, 0.f);
++}
++static int ff1_compose_w(const Ff1Frame *P, float sx, float sy, float ex, float ey, float t, int people, float ta,
++                         int wide, const Ff1Frame *N, float nx, float ny) {
++    const float PW = wide ? (float)P->ww : (float)P->w;   /* uv width in px */
++    const float XO = wide ? (float)P->woff : 0.f;          /* 4:3 x -> picture x */
++    const int W = (int)PW * P->scale, H = P->h * P->scale;
+     if (!s_ff1_prog) {
+         s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
+         if (!s_ff1_prog) { s_ff1_prog = (GLuint)-1; fprintf(stdout, "psxrecomp: FF1 in-betweens: shader failed\n"); }
+@@ -10290,11 +10319,16 @@
+             s_ff1_uSx = p_glGetUniformLocation(s_ff1_prog, "u_sx");
+             s_ff1_uTint = p_glGetUniformLocation(s_ff1_prog, "u_tint");
+             s_ff1_uEdge = p_glGetUniformLocation(s_ff1_prog, "u_edge");
++            s_ff1_uLN = p_glGetUniformLocation(s_ff1_prog, "LN");
++            s_ff1_uLH = p_glGetUniformLocation(s_ff1_prog, "LH");
++            s_ff1_uFill = p_glGetUniformLocation(s_ff1_prog, "u_fill");
++            s_ff1_uNsh = p_glGetUniformLocation(s_ff1_prog, "u_nsh");
++            s_ff1_uHsh = p_glGetUniformLocation(s_ff1_prog, "u_hsh");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+     GLint prog_prev = 0, vao_prev = 0, act_prev = 0, rd_prev = 0, dr_prev = 0, vp[4];
+-    GLint tb[FF1_MAX_LAYERS];
++    GLint tb[FF1_MAX_LAYERS + 2];
+     glGetIntegerv(0x8B8D /* CURRENT_PROGRAM */, &prog_prev);
+     glGetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING */, &vao_prev);
+     glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &act_prev);
+@@ -10302,7 +10336,7 @@
+     glGetIntegerv(0x8CA6, &dr_prev);
+     glGetIntegerv(GL_VIEWPORT, vp);
+     const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), bl = glIsEnabled(GL_BLEND);
+-    for (int i = 0; i < FF1_MAX_LAYERS; i++) {
++    for (int i = 0; i < FF1_MAX_LAYERS + 2; i++) {
+         p_glActiveTexture(PSXGL_TEXTURE0 + i);
+         glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb[i]);
+     }
+@@ -10323,7 +10357,7 @@
+     p_glUseProgram(s_ff1_prog);
+     for (int i = 0; i < FF1_MAX_LAYERS; i++) {
+         p_glActiveTexture(PSXGL_TEXTURE0 + i);
+-        glBindTexture(GL_TEXTURE_2D, P->tex[i < P->n ? i : 0]);
++        glBindTexture(GL_TEXTURE_2D, wide ? P->wtex[i < P->n ? i : 0] : P->tex[i < P->n ? i : 0]);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+         p_glUniform1i(s_ff1_uL[i], i);
+@@ -10333,8 +10367,27 @@
+     p_glUniform1i(s_ff1_uN, P->n);
+     p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
+     p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
+-    p_glUniform2f(s_ff1_uShift, sx / (float)P->w, sy / (float)P->h);
+-    if (ex != 0.f || ey != 0.f)                  /* the bars are 8 px on every side (GP0 60h, measured) */
++    p_glUniform2f(s_ff1_uShift, sx / PW, sy / (float)P->h);
++    {   /* patch 0019: edge fill (wide only) */
++        const int nok = wide && N && N->n > 0 && N->wok[N->n - 1] && N->ww == P->ww && N->scale == P->scale && N->h == P->h;
++        const int hok = wide && s_ff1h_ok && s_ff1h_ep == P->ep && s_ff1h_w == W && s_ff1h_h == H;
++        p_glActiveTexture(PSXGL_TEXTURE0 + FF1_MAX_LAYERS);
++        glBindTexture(GL_TEXTURE_2D, nok ? N->wtex[N->n - 1] : (wide ? P->wtex[0] : P->tex[0]));
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        p_glUniform1i(s_ff1_uLN, FF1_MAX_LAYERS);
++        p_glActiveTexture(PSXGL_TEXTURE0 + FF1_MAX_LAYERS + 1);
++        glBindTexture(GL_TEXTURE_2D, hok ? s_ff1h_tex : (wide ? P->wtex[0] : P->tex[0]));
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        p_glUniform1i(s_ff1_uLH, FF1_MAX_LAYERS + 1);
++        p_glUniform2f(s_ff1_uFill, nok ? 1.f : 0.f, hok ? 1.f : 0.f);
++        p_glUniform2f(s_ff1_uNsh, (sx - nx) / PW, (sy - ny) / (float)P->h);
++        p_glUniform2f(s_ff1_uHsh, (P->mx + sx - s_ff1h_ox) / PW, (P->my + sy - s_ff1h_oy) / (float)P->h);
++    }
++    if (wide)                                    /* patch 0019: no bars in the wide picture */
++        p_glUniform4f(s_ff1_uEdge, 0.f, 0.f, 0.f, 0.f);
++    else if (ex != 0.f || ey != 0.f)             /* the bars are 8 px on every side (GP0 60h, measured) */
+         p_glUniform4f(s_ff1_uEdge, 8.f / (float)P->w, 8.f / (float)P->h,
+                       1.f - 8.f / (float)P->w, 1.f - 8.f / (float)P->h);
+     else
+@@ -10358,9 +10411,9 @@
+                 }
+                 if (!any) continue;
+                 if (ns >= FF1_MAX_SPR) { s_ff1ps.spr_ovf++; break; }
+-                sr[ns * 4 + 0] = (float)x0 / (float)P->w; sr[ns * 4 + 1] = (float)y0 / (float)P->h;
+-                sr[ns * 4 + 2] = (float)x1 / (float)P->w; sr[ns * 4 + 3] = (float)y1 / (float)P->h;
+-                sxv[ns * 4 + 0] = ox / (float)P->w; sxv[ns * 4 + 1] = oy / (float)P->h;
++                sr[ns * 4 + 0] = ((float)x0 + XO) / PW; sr[ns * 4 + 1] = (float)y0 / (float)P->h;
++                sr[ns * 4 + 2] = ((float)x1 + XO) / PW; sr[ns * 4 + 3] = (float)y1 / (float)P->h;
++                sxv[ns * 4 + 0] = ox / PW; sxv[ns * 4 + 1] = oy / (float)P->h;
+                 sxv[ns * 4 + 2] = (float)L; sxv[ns * 4 + 3] = 0.f;
+                 ns++;
+             }
+@@ -10382,7 +10435,7 @@
+     p_glUniform4f(s_ff1_uRect, 0.f, 1.f, 1.f, 0.f);
+     p_glBindVertexArray(s_present_vao);
+     glDrawArrays(GL_TRIANGLES, 0, 3);
+-    for (int i = FF1_MAX_LAYERS - 1; i >= 0; i--) {
++    for (int i = FF1_MAX_LAYERS + 1; i >= 0; i--) {
+         p_glActiveTexture(PSXGL_TEXTURE0 + i);
+         glBindTexture(GL_TEXTURE_2D, (GLuint)tb[i]);
+     }
+@@ -10596,6 +10649,9 @@
+     else if (P->cls[0] != 1)              why = 5;
+     else if (P->w != F->w || P->h != F->h || P->scale != F->scale || P->scale != s_hr_scale) why = 6;
+     else if (F->px < -16 || F->px > 16 || F->py < -16 || F->py > 16) why = 4;
++    if (why == 0 && F->cls[0] == 1) {                /* patch 0019 */
++        F->mx = P->mx + (float)F->px; F->my = P->my + (float)F->py; F->ep = P->ep;
++    } else { F->mx = F->my = 0.f; F->ep = ++s_ff1_ep; }
+     const int ppl = ff1_people_on();
+     if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1) ? P : NULL, F->px, F->py);
+     if (ff1_camera_on()) {                           /* patch 0012 */
+@@ -11114,6 +11170,116 @@
+     fflush(stdout);
+ }
+ 
++/* ---- patch 0019 (widescreen W6b): Smooth Motion, Gentle Camera, Still
++ * Softening on the wide picture. The same steps as present_vram_impl's FF1
++ * part, from the wide layers (patch 0018): frame N's three in-betweens before
++ * frame N+1, the camera's trail, people, poison tint, then the softening pass.
++ * There are no black bars in the wide picture: where the shifted map leaves its
++ * snapshot, the next game picture (leading edge) or the last shown picture
++ * (trailing edge, same map stretch) fills in. PSX_FF1_WIDE_SMOOTH=0 = off
++ * (the wide picture as the framework shows it, as before). */
++static int s_ff1w_smooth = -1;
++static float s_ff1_soft_prev = 0.f;
++static struct { unsigned long long presents, frames, comp, inb, notwide, hist; } s_ff1ws;
++static int ff1_wide_smooth_on(void) {
++    if (s_ff1w_smooth < 0) {
++        const char *e = getenv("PSX_FF1_WIDE_SMOOTH"), *l = getenv("PSX_FF1_LAYERS");
++        s_ff1w_smooth = !(e && e[0] == '0') && l && l[0] == '1';
++        fprintf(stdout, "psxrecomp: FF1 wide smooth motion: %s\n", s_ff1w_smooth ? "on" : "off");
++    }
++    return s_ff1w_smooth;
++}
++static int ff1_frame_wide(const Ff1Frame *F, int as) {
++    if (!F || F->n <= 0 || F->overflow || F->ww != g_wide_w || F->woff != g_wide_off || F->scale != as) return 0;
++    for (int i = 0; i < F->n; i++) if (!F->wok[i]) return 0;
++    return 1;
++}
++/* After a wide compose was shown: it becomes the history. */
++static void ff1_wide_hist_store(const Ff1Frame *P, float sx, float sy) {
++    const int W = s_ff1_comp_w, H = s_ff1_comp_h;
++    GLint rd = 0, dr = 0;
++    glGetIntegerv(0x8CAA, &rd); glGetIntegerv(0x8CA6, &dr);
++    const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
++    glDisable(GL_SCISSOR_TEST);
++    ff1_wide_alloc(&s_ff1h_tex, &s_ff1h_fbo, &s_ff1h_w, &s_ff1h_h, W, H);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_ff1_comp_fbo);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, s_ff1h_fbo);
++    p_glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rd);
++    p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, (GLuint)dr);
++    if (sc) glEnable(GL_SCISSOR_TEST);
++    s_ff1h_ox = P->mx + sx; s_ff1h_oy = P->my + sy; s_ff1h_ep = P->ep; s_ff1h_ok = 1;
++    s_ff1ws.hist++;
++}
++/* Called by present_wide_fbo_impl after the centre copy (the wide surface is
++ * this frame's picture). Shows the in-betweens itself; returns the frame to
++ * show composed (s_ff1_comp_tex holds it), or NULL = show the wide surface. */
++static Ff1Frame *ff1_wide_present(int disp_x, int disp_y, int disp_h, int linear, int as,
++                                  int ww, int wh, int lx, int ly, int lw, int lh) {
++    s_ff1ws.presents++;
++    const int w43 = g_wide_w - 2 * g_wide_off;
++    Ff1Frame *prev = NULL;
++    int dx = 0, dy = 0;
++    s_ff1st.presents++;
++    (void)ff1_soft_full();
++    s_ff1_soft_prev = s_ff1_soft;
++    Ff1Frame *cur = ff1_on_present(disp_x, disp_y, w43, disp_h, &prev, &dx, &dy);
++    ff1_soft_step(cur);
++    if (!cur) { s_ff1h_ok = 0; return NULL; }
++    s_ff1ws.frames++;
++    const float soft0 = s_ff1_soft_prev;
++    const int wide_cur = ff1_frame_wide(cur, as);
++    if (!wide_cur) s_ff1ws.notwide++;
++    if (prev && wide_cur && ff1_frame_wide(prev, as) &&
++        ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
++        for (int k = 1; k < 4; k++) {
++            const float ex = prev->cx + (cur->cx - prev->cx) * (float)k / 4.0f;
++            const float ey = prev->cy + (cur->cy - prev->cy) * (float)k / 4.0f;
++            const float sx = (float)(dx * k) / 4.0f + ex, sy = (float)(dy * k) / 4.0f + ey;
++            if (!ff1_compose_w(prev, sx, sy, ex, ey, (float)k / 4.0f, ff1_people_on(),
++                               prev->ta + (cur->ta - prev->ta) * (float)k / 4.0f,
++                               1, cur, (float)dx, (float)dy)) break;
++            p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++            glDisable(GL_SCISSOR_TEST);
++            glViewport(0, 0, ww, wh);
++            if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
++                glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
++            }
++            present_target_quad(s_ff1_comp_tex, (float)prev->ww, (float)prev->h, 0, 0, prev->ww, prev->h, linear,
++                                lx, ly, lw, lh, 1, 1, prev->scale);
++            pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
++            ff1_soft_pass(soft0 + (s_ff1_soft - soft0) * (float)k / 4.0f, lx, ly, lw, lh);
++            ff1_wide_hist_store(prev, sx, sy);
++            pt_set_next_phase(k, 4);
++            gl_swap_with_osd();
++            s_ff1st.inb++; s_ff1ws.inb++;
++        }
++    }
++    if (s_ff1ws.presents % 600 == 0) {
++        PtStats pst;
++        pt_get_stats(&pst);
++        fprintf(stdout, "psxrecomp: present slots: %d, queue high %d, producer waits %llu (%.1f ms total)\n",
++                pst.slots, pst.queued_high, (unsigned long long)pst.waits, (double)pst.wait_ns / 1e6);
++        fprintf(stdout, "psxrecomp: FF1 wide smooth: presents %llu, frames %llu, composed %llu, in-betweens %llu, "
++                "not wide %llu, history %llu; pairs %llu, no move %llu, cut %llu, not map-first %llu\n",
++                s_ff1ws.presents, s_ff1ws.frames, s_ff1ws.comp, s_ff1ws.inb, s_ff1ws.notwide, s_ff1ws.hist,
++                (unsigned long long)s_ff1st.pairs, (unsigned long long)s_ff1st.zero,
++                (unsigned long long)s_ff1st.nophase, (unsigned long long)s_ff1st.notmap);
++        if (s_ff1_cam_steps)
++            fprintf(stdout, "psxrecomp: FF1 gentle camera: %llu steps, largest lag %.2f px, cut short %llu times\n",
++                    (unsigned long long)s_ff1_cam_steps, (double)s_ff1_cam_maxlag, (unsigned long long)s_ff1_cam_cuts);
++    }
++    /* The game's own picture: composed whenever it is a wide map picture, so
++     * the history always holds what was shown (and the camera's trail applies). */
++    if (wide_cur && cur->state == 2 && cur->cls[0] == 1 &&
++        ff1_compose_w(cur, cur->cx, cur->cy, cur->cx, cur->cy, 0.f, ff1_people_on(), cur->ta, 1, NULL, 0.f, 0.f)) {
++        s_ff1ws.comp++;
++        return cur;
++    }
++    s_ff1h_ok = 0;
++    return NULL;
++}
++
+ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear) {
+     if (rth_record_mode()) {
+         /* The caller falls back to the CPU path on 0: answer from the mirror. */
+@@ -11151,6 +11317,7 @@
+     if (s_stereo_mode == 2 && stereo_present(gpu_ws_display_width(), disp_h))
+         return 1;
+     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
++        s_ff1_soft == s_ff1_soft_want &&   /* patch 0019: let the softening fade end */
+         s_last_present_path == GL_PRES_WIDE &&
+         s_last_dx == disp_x && s_last_dy == disp_y &&
+         s_last_dw == g_wide_w && s_last_dh == disp_h &&
+@@ -11173,6 +11340,8 @@
+     const int ff1w_on = ff1_wide_check_pre(ff1w_F);
+     wide_blit_center(fbo, disp_x, disp_y, disp_h);   /* fast-path: authoritative centre */
+     if (ff1w_on) ff1_wide_check_post(ff1w_F, fbo);
++    Ff1Frame *ff1w_show = (ff1_wide_smooth_on() && !s_hiw && s_hr_fbo) ?   /* patch 0019 */
++        ff1_wide_present(disp_x, disp_y, disp_h, linear, wide_as, ww, wh, lx, ly, lw, lh) : NULL;
+ 
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);
+@@ -11183,6 +11352,10 @@
+     /* The surface is allocated at its own scale (s_wide_as), the level. */
+     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
+                            ? (float)wide_as / (float)s_out_scale : 1.0f;
++    if (ff1w_show)   /* patch 0019 */
++        present_target_quad(s_ff1_comp_tex, (float)ff1w_show->ww, (float)ff1w_show->h, 0, 0,
++                            ff1w_show->ww, ff1w_show->h, linear, lx, ly, lw, lh, 1, 1, ff1w_show->scale);
++    else
+     present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                         0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
+     postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+@@ -11192,6 +11365,8 @@
+                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
+                            g_wide_w - 2 * g_wide_off, disp_h, g_wide_off, g_wide_w);
+     pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
++    if (ff1w_show) ff1_wide_hist_store(ff1w_show, ff1w_show->cx, ff1w_show->cy);   /* patch 0019 */
++    if (ff1_wide_smooth_on()) ff1_soft_pass(s_ff1_soft, lx, ly, lw, lh);           /* patch 0019 */
+     gpu_timeline_note(GTL_PRESENT, GTL_PATH_WIDE_FBO,
+                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
+     hold_capture_drawable();

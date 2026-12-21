@@ -1,0 +1,48 @@
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -8073,6 +8073,12 @@
+  * PSX_FF1_WIDE_SCENES=1 (the Widescreen switch sets it). */
+ static uint32_t s_ff1ws_tiles = 0;
+ static int s_ff1ws_wide = 0, s_ff1ws_run = 0, s_ff1ws_reg = -1;
++/* patch 0021: the TITLE screen is wide too (user wish, Dec 20). It is a white
++ * full-buffer fill + 5 textured rects (GP0 64h); one is the logo, always at
++ * (15,37) size 227x95 (gpudump-20261220-220516). Its white fill is widened by
++ * the framework, the logo, slots and text box stay in the middle. 
++ * PSX_FF1_WIDE_TITLE=0 keeps it 4:3. */
++static int s_ff1ws_logo = 0, s_ff1ws_title = -1;
+ static unsigned long long s_ff1ws_changes = 0;
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+@@ -8086,18 +8092,29 @@
+     }
+     if (!s_ff1ws_reg) return;
+     if (op == 0x7C || op == 0x7D) { s_ff1ws_tiles++; return; }
++    if ((op & 0xFC) == 0x64) {                       /* patch 0021: the title's logo */
++        if (gp0_cmd_buf[1] == 0x0025000Fu && gp0_cmd_buf[3] == 0x005F00E3u) s_ff1ws_logo = 1;
++        return;
++    }
+     if (op != 0x02) return;
+     const uint32_t w = gp0_cmd_buf[2] & 0x3FFu, h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+     if (w < 256 || h < 240) return;
+-    const int map = s_ff1ws_tiles >= 64;
++    if (s_ff1ws_title < 0) {
++        const char *e = getenv("PSX_FF1_WIDE_TITLE");
++        s_ff1ws_title = !(e && e[0] == '0');
++        fprintf(stdout, "psxrecomp: FF1 widescreen: title screen %s\n", s_ff1ws_title ? "wide" : "4:3");
++    }
++    const int title = s_ff1ws_title && s_ff1ws_logo && s_ff1ws_tiles == 0;
++    const int map = s_ff1ws_tiles >= 64 || title;
+     s_ff1ws_tiles = 0;
++    s_ff1ws_logo = 0;
+     if (map == s_ff1ws_wide) { s_ff1ws_run = 0; return; }
+     if (++s_ff1ws_run < 2) return;
+     s_ff1ws_run = 0;
+     s_ff1ws_wide = map;
+-    if (s_ff1ws_changes++ % 100 == 0)
++    if (s_ff1ws_changes++ % 100 == 0 || title)
+         fprintf(stdout, "psxrecomp: FF1 widescreen: now %s (%llu changes)\n",
+-                map ? "wide (map)" : "4:3", s_ff1ws_changes);
++                title ? "wide (title)" : map ? "wide (map)" : "4:3", s_ff1ws_changes);
+ }
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
