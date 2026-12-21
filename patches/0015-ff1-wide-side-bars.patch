@@ -1,0 +1,39 @@
+--- a/runtime/src/gpu.c	2026-12-21 01:10:00.262000000 +0000
++++ b/runtime/src/gpu.c	2026-12-21 01:10:00.263000000 +0000
+@@ -8015,6 +8015,28 @@
+         fprintf(stdout, "psxrecomp: FF1 hide critical hit flash: %llu hidden\n", s_ff1c_n);
+     return 1;
+ }
++/* FF1 widescreen (v1.1 W2b): the game hides the map's left and right edges
++ * with two black 8x240 rects (GP0 60h, colour 0, at x 0 and x 248, y 0),
++ * drawn last. In native-wide they would stand as black stripes 43 px in from
++ * each side of the wider picture, so they are not drawn while native-wide is
++ * active. The top and bottom bars stay. 4:3 pictures (battles, menus, films,
++ * Widescreen off) keep all four. PSX_FF1_WIDE_BARS=1 draws them anyway (A/B). */
++static int ff1_wide_bar_skip(uint8_t op) {
++    static int keep = -1;
++    static unsigned long long n = 0;
++    if (op != 0x60) return 0;
++    if ((gp0_cmd_buf[0] & 0xFFFFFFu) != 0) return 0;
++    if (gp0_cmd_buf[2] != 0x00F00008u) return 0;              /* 8 x 240 */
++    if (gp0_cmd_buf[1] != 0x00000000u && gp0_cmd_buf[1] != 0x000000F8u) return 0;
++    if (!ws_native_wide_active()) return 0;
++    if (keep < 0) {
++        const char *e = getenv("PSX_FF1_WIDE_BARS");
++        keep = (e && e[0] == '1') ? 1 : 0;
++    }
++    if (keep) return 0;
++    if (n++ == 0) fprintf(stdout, "psxrecomp: FF1 widescreen: side bars not drawn\n");
++    return 1;
++}
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+     gp0_opcode_count[opcode]++;
+@@ -8022,6 +8044,7 @@
+     ff1l_note_cmd(opcode);
+     if (ff1_poison_skip(opcode)) return;
+     if (ff1_crit_skip(opcode)) return;
++    if (ff1_wide_bar_skip(opcode)) return;
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+     if (ws_view_camera_addr || ws_view_manual || g_bg2d_host_size) {

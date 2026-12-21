@@ -1,0 +1,22 @@
+format_version = 5
+id = "ff1.widescreen"
+version = "1.0.0"
+name = "Widescreen 16:9 (test)"
+author = "FF1OriginsRecomp"
+description = "Test only: turns on PSXRecomp's own native-wide 16:9 for FF1, to see what the framework does by itself."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "widescreen"
+name = "Widescreen 16:9 (test)"
+description = "Off by default. TEST ONLY: shows the game 16:9 using PSXRecomp's own native-wide drawing, with every picture treated as game play (battles and menus too). Not finished: Smooth Motion, Gentle Camera and Still Softening do not know about the wider picture yet. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = false
+
+[[plugin]]
+feature = "widescreen"
+id = "ff1.widescreen"

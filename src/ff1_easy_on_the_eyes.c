@@ -82,7 +82,22 @@ static void ff1_gentle_camera_activate(void) {
     fprintf(stdout, "psxrecomp: Gentle Camera is on\n");
 }
 
+/* Widescreen 16:9 (test, v1.1 W2a): PSXRecomp's own native-wide renderer.
+ * psx_mod_set_fixed_display_aspect is the mod-owned way to select it (main.cpp
+ * clamps settings/game.toml to 4:3 otherwise). PSX_WS_FORCE_2D=1 = gpu.c
+ * full-2D mode: every in-game frame counts as game play, so the 2D map is not
+ * pillarboxed as a "menu". No framework change. */
+static void ff1_widescreen_activate(void) {
+    setenv("PSX_WS_FORCE_2D", "1", 0);
+    if (psx_mod_set_fixed_display_aspect(16u, 9u))
+        fprintf(stdout, "psxrecomp: Widescreen 16:9 (test) is on\n");
+    else
+        fprintf(stdout, "psxrecomp: Widescreen 16:9 (test): the aspect was refused\n");
+}
+
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
+    (void)psx_mod_register_activation_plugin("ff1.widescreen",
+                                             ff1_widescreen_activate);
     (void)psx_mod_register_activation_plugin("ff1.gentle-camera",
                                              ff1_gentle_camera_activate);
     (void)psx_mod_register_activation_plugin("ff1.still-softening",

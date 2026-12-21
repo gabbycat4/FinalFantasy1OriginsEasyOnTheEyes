@@ -950,6 +950,37 @@ def dashprobe(args):
     print(f"Saved {args.out_dir}/dashprobe-{args.scene}-{stamp}.txt and build-dev/ram-dash-{args.scene}-{stamp}.bin")
 
 
+def wideshots(args):
+    """W2a: native-wide pictures. N wide_shot PNGs (what the window shows, wide) in a row, each with its frame
+    number, plus one wide_full PNG (the whole wide surface, both double-buffer bands). Used to see whether the
+    sides change from picture to picture (flicker)."""
+    d = Debug(args.port)
+    os.makedirs(args.out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    print(f"Stand still (or walk, as you like). Capturing in {args.delay} s...")
+    time.sleep(args.delay)
+    rows = []
+    for i in range(args.shots):
+        f = newest_frame(d)
+        png = os.path.abspath(os.path.join(args.out_dir, f"wide-{stamp}-{i:02d}.png"))
+        try:
+            r = d.cmd("wide_shot", path=png)
+            rows.append(f"{i} frame {f} {r.get('width')}x{r.get('height')} {png}")
+        except RuntimeError as e:
+            rows.append(f"{i} frame {f} ERROR {e}")
+        time.sleep(args.gap)
+    full = os.path.abspath(os.path.join(args.out_dir, f"widefull-{stamp}.png"))
+    try:
+        r = d.cmd("wide_full", path=full)
+        rows.append(f"full {r}")
+    except RuntimeError as e:
+        rows.append(f"full ERROR {e}")
+    with open(os.path.join(args.out_dir, f"wide-{stamp}.txt"), "w") as fh:
+        fh.write("\n".join(rows) + "\n")
+    print("\n".join(rows))
+    print(f"Saved {args.out_dir}/wide-{stamp}-*.png")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=4370)
@@ -993,6 +1024,11 @@ def main():
     p.add_argument("--frames", type=int, default=60)
     p.add_argument("--delay", type=int, default=5)
     p.add_argument("--out-dir", default="measurements")
+    p = sub.add_parser("wideshots")
+    p.add_argument("--shots", type=int, default=12)
+    p.add_argument("--gap", type=float, default=0.0, help="seconds between shots")
+    p.add_argument("--delay", type=int, default=3)
+    p.add_argument("--out-dir", default="measurements/w2a")
     p = sub.add_parser("dashprobe")
     p.add_argument("--scene", choices=["town", "world"], default="town")
     p.add_argument("--seconds", type=int, default=20)
@@ -1000,7 +1036,7 @@ def main():
     p.add_argument("--trace-wait", type=float, default=4.0)
     p.add_argument("--out-dir", default="measurements")
     a = ap.parse_args()
-    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary, "dashprobe": dashprobe}[a.cmd](a)
+    {"findcam": findcam, "motion": motion, "timing": timing, "presentlog": presentlog, "gpudump": gpudump, "uploads": uploads, "vram": vram, "writers": writers, "findbuf": findbuf, "ramdump": ramdump, "gpusummary": gpusummary, "dashprobe": dashprobe, "wideshots": wideshots}[a.cmd](a)
 
 
 if __name__ == "__main__":

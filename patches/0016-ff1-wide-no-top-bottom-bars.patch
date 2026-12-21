@@ -1,0 +1,25 @@
+--- a/runtime/src/gpu.c	2026-12-21 01:18:15.221000000 +0000
++++ b/runtime/src/gpu.c	2026-12-21 01:18:15.222000000 +0000
+@@ -8026,15 +8026,19 @@
+     static unsigned long long n = 0;
+     if (op != 0x60) return 0;
+     if ((gp0_cmd_buf[0] & 0xFFFFFFu) != 0) return 0;
+-    if (gp0_cmd_buf[2] != 0x00F00008u) return 0;              /* 8 x 240 */
+-    if (gp0_cmd_buf[1] != 0x00000000u && gp0_cmd_buf[1] != 0x000000F8u) return 0;
++    /* W2d: all four bars go, so the wide picture fills a 16:9 screen; the
++     * game draws the map 16 px past the top and bottom already. */
++    const uint32_t xy = gp0_cmd_buf[1], wh = gp0_cmd_buf[2];
++    const int side = wh == 0x00F00008u && (xy == 0x00000000u || xy == 0x000000F8u);  /* 8 x 240 */
++    const int topbot = wh == 0x00080100u && (xy == 0x00000000u || xy == 0x00E80000u); /* 256 x 8 */
++    if (!side && !topbot) return 0;
+     if (!ws_native_wide_active()) return 0;
+     if (keep < 0) {
+         const char *e = getenv("PSX_FF1_WIDE_BARS");
+         keep = (e && e[0] == '1') ? 1 : 0;
+     }
+     if (keep) return 0;
+-    if (n++ == 0) fprintf(stdout, "psxrecomp: FF1 widescreen: side bars not drawn\n");
++    if (n++ == 0) fprintf(stdout, "psxrecomp: FF1 widescreen: border bars not drawn\n");
+     return 1;
+ }
+ static void gp0_execute_command(void) {

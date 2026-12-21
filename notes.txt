@@ -505,3 +505,99 @@ Step 3 BUG 2 SOLVED (camera-doors.csv): camera steps perfectly even (0 uneven), 
 - TO LOOK AT LATER (user, Dec 20): DRIVING THE SHIP feels 'a little wonky'. Not measured yet. Ideas: 2 px per step (vs walking 1) through
   the gentle camera (lag cap 3 px), the ship sprite bobbing 1 px against the gliding map, or sailing steps not even (motion capture on the
   ship: tools/ff1_measure.py motion + PSX_FF1_CAMERA_LOG; compare with PSX_FF1_CAMERA=0).
+
+## v1.1 W2 reading (Dec 20 ~19:50, Claude): the framework's native-wide fits FF1
+- docs/WIDESCREEN.md: native-wide (ws_mode 2) = the game draws into its 256 buffer as usual, every draw is MIRRORED into a wider host
+  surface (gpu_gl_renderer.c s_wide_tex/s_wide_fbo, 'native-wide compositor', OpenGL has it), shifted right by OFFSET via draw_offset,
+  draw area widened by EXTRA = 2*OFFSET; the present shows the wide surface. 16:9 at width 256: OFFSET = round(256*12/72) = 43, frame
+  256 -> 342 = exactly the plan's x -43..299. Canonical VRAM stays untouched (guest sees nothing).
+- Selecting it is mod-owned: main.cpp clamps settings/game.toml aspect to 4:3 (ws_offered = false); a plugin calls
+  psx_mod_set_fixed_display_aspect(16, 9). [widescreen] native_wide defaults true.
+- A pure 2D game must be in full-2D mode ([widescreen] full_2d or env PSX_WS_FORCE_2D=1), else every frame without GTE/sprite tags
+  counts as a 'menu' and is pillarboxed 4:3. Later: psx_mod_set_world_scene_predicate / gpu_ws_set_native_scene_predicate to choose
+  per scene (maps wide; battles, menus, films 4:3).
+- Our presentation (patches 0003-0006, 0011-0014) snapshots/composes the 256x240 canonical buffer and replaces the present: it does NOT
+  know the wide surface. That is the real W2 work, after seeing what the framework does alone.
+W2a (test, no framework change): src/ff1_easy_on_the_eyes.c plugin ff1.widescreen (PSX_WS_FORCE_2D=1 + fixed aspect 16:9) + package
+  mods/preloaded/packages/ff1.widescreen ('Widescreen 16:9 (test)', default OFF). gcc -fsyntax-only OK. First run with our
+  presentation off (env PSX_FF1_LAYERS=0 PSX_FF1_INBETWEEN=0 PSX_FF1_CAMERA=0 PSX_FF1_STILL_SOFT=0).
+W2a RESULT (user 19:53, run-w2a.log, 5 screenshots + phone videos ~/Projects/airship.mp4, ff1town.mp4 (files say 30 fps)):
+- Works as predicted: world map shows the wider map; the game's two 8 px side bars are black stripes ~43 px in from each edge.
+- Cave + town: map ends about one column into each side, black beyond (W1: 18 columns only). Town right side shows the edge wall.
+- Airship: the game's own picture (sky gradient, hazy horizon) only in the middle 256; sides show the tilted plane with a curved
+  edge at the top and no sky (sky/haze are not mirrored wide; air capture had 2 x GP0 80h VRAM copies: maybe the sky).
+- Status menu and battles: shown 4:3 in the middle (fine; that is the plan for them).
+- User: towns and airship FLICKER at the sides. Cause not known. The framework DOES widen a full-buffer FILL (gp0_exec_fill_rect ->
+  gr_wide_clear), so stale margins are not the obvious answer. Note: this run had every Easy on the Eyes switch OFF in
+  build-release/mods/state.toml (no present thread; 'wall-clock pacer, synchronized swaps on 240 Hz' = the uneven Nov 27 pacing).
+- New: tools/ff1_measure.py wideshots (N x wide_shot + one wide_full of the whole wide surface, frame numbers) to see the sides change.
+W2b MEASURED (user 20:02, build-dev, all Easy on the Eyes switches ON + Widescreen test, measurements/w2a/wide-20261220-200210 town,
+  -200231/-200236/-200242 airship, 12 wide_shot pictures each, 1368x960 = 342x240 at 4x; run-w2b.log):
+- With Smooth Motion on, widescreen still shows (present thread + display clock pace the wide present); in-betweens, camera and
+  softening do not apply to it (they live in present_vram_impl, the wide picture goes through present_wide_fbo_impl).
+- TOWN 'flicker' = the END OF THE DRAWN MAP crawls with the walk: last drawn column on the left at wide x 27,26,...,22 and on the right
+  314..309 over 12 shots (1 px per step, with the camera), and jumps back 16 px whenever the game starts a new tile column. The black
+  beyond it is clean (no stale pictures). Fix = W3: draw enough columns that the edge is off the picture.
+- AIRSHIP 'flicker' = the plane's curved edge alternates EVERY GAME STEP between two shapes (top-left edge x 37/36 at rest, 37/31 and
+  6/0 when flying; W1 saw the rows alternate y 35/41 vs 38/44 each step). Inside the middle 256 it is covered; at the wide sides the
+  edge jumps at 30 Hz. Fix = cover the sides (more quads per row or our own plane) or show the airship 4:3.
+
+## v1.1 W2c (Dec 20 ~20:15, Claude): patches/0015-ff1-wide-side-bars.patch WRITTEN, NOT APPLIED, NOT BUILT
+gpu.c ff1_wide_bar_skip: GP0 60h colour 0, size 8x240, at (0,0) or (248,0) -> not drawn while ws_native_wide_active(). Top/bottom bars
+(256x8) stay: wide_shot rows 0-7 and 232-239 are already black in the side margins. 4:3 pictures keep all four. PSX_FF1_WIDE_BARS=1 draws
+them anyway. Log once: 'FF1 widescreen: side bars not drawn'. Compiled -fsyntax-only in the tree copy (no errors).
+(_to_delete/ holds a stray syntax-check copy of gpu.c, git-ignored; delete it by hand.)
+
+## v1.1 W3 reading (Dec 20, Claude, RAM of saves/openbios/state_80010EE4_slot00.pst = a town -> build-dev/ram-slot00.bin, never publish)
+- TOWN/INDOOR RENDERER 0x800C8514 (overlay). Per tile: packet 28 bytes = [len3 7Ch rect: code 7C, colour 80 80 80, xy, clut|uv]
+  + [len2 E1 texpage]; AddPrim 0x80025B60 into OT +316/+476 (layer 1) or +312/+396 (layer 2), SetDrawMode 0x80025C30.
+  Column loop fp = 0..17: x = fp*16 - ((camX & 15) + 8); y = row*16 - ((camY & 15) + 16). camX/camY = 0x80191914/0x80191918.
+  Tile ids from the WINDOW BUFFER 0x8013A040 (u16, row-major, 18 x 17). Packet buffers 0x8013AA60 (layer 1) / 0x80147440 (layer 2)
+  + double-buffer index (0x80139098) * 0x... (a0 = idx*0xC9E0?): room for far more than 306 tiles (world map puts 459 there).
+- WINDOW BUILDER 0x800C8BF0: first column = camX/16 - 1, first row = camY/16 - 1, 18 columns (slti s3,18) x 17 rows; the map WRAPS
+  (column >= width 0x80084035 -> 0; height 0x80083DF8); tile ids 2..14 go through a jump table (doors, chests, events) before storing.
+  => beyond a town's edge the game would show the other side of the map (wrap), not black.
+- WORLD RENDERER 0x800C8ED0: 27 columns (bgez on a 26..0 count) x 17 rows, from tables at 0x80139684 (84-byte rows).
+- W3 plan: a C override (psx_mod_register_function_override, guarded by signature words) of 0x800C8BF0 + 0x800C8514 that builds and
+  draws 24 columns (start camX/16 - 4, x - 48) into the same packet buffers, only while native-wide is active; else call the original.
+  Window buffer must grow 612 -> 816 bytes: check what lives at 0x8013A2A4..0x8013A370 or use our own buffer. Roof layer, the
+  0x800 flag (s5 & 0x800 picks the OT slot), map 23 special case (tile 118/119) and the 7D variants must be kept exactly.
+W2c RESULT (user 20:16): world map 'looked great', side stripes gone. Top/bottom black = the game's own 256x8 bars (36 px on 1080p);
+  342x240 at 1.25:1 pixels is exactly 16:9. User asked what is best for the eyes -> remove them too (no hard black edge against the
+  bright map; the map is drawn 16 px past top and bottom, so no crawling edge). Watch: people/NPCs may pop in at the top/bottom edge
+  (their own visibility check was hidden by the bars) -> W4.
+W2d: patches/0016-ff1-wide-no-top-bottom-bars.patch (after 0015): the top (0,0) and bottom (0,232) 256x8 bars are left out too while
+  native-wide is active. PSX_FF1_WIDE_BARS=1 still draws all four. NOT BUILT.
+W2d RESULT (user 20:21): world map fills the 16:9 screen, 'looks amazing'.
+TO LOOK AT LATER (user, Dec 20): WORLD-MAP WATER seems to animate at a lower rate ('30 fps or so?') while standing still. What is known:
+  the water is animated by the game copying a new 128x32 block of tile pictures into the tile sheet (GP0 80h copy from (384, 256/352/480..)
+  to (256,256), Step 5.2f), so the water changes in steps, as in the original; our in-betweens only move the map, they do not touch it.
+  To do: measure the rate (gpusummary / gpudump while standing still, 120 frames: on which steps the copy source changes, how many
+  pictures in the cycle). Possible later: blend gently from one water picture to the next at 240 Hz (crossfade) or slow it down; only if
+  it bothers her. Plan Step 5c had said 'leave it'.
+
+## v1.1 W3 (Dec 20 ~20:40, Claude): src/ff1_widescreen.c (VBlank plugin ff1.widescreen, CMake EXTRAS_SOURCES) WRITTEN, NOT BUILT
+Instead of rewriting the routines in C: 11 instruction words of the map overlay are changed (psx_mod_write_code_word) while the
+Widescreen switch is on, re-checked every guest VBlank (the overlay is reloaded at map changes); only when 5 anchor words match and
+every site holds the game's or our value. Sites: renderer 0x800C85C0 (+8 -> +56 = x - 48), 0x800C890C (18 -> 24 columns),
+0x800C8990/0x800C89C4 (fixed table reads at the party, row 9/7 col 8 with stride 18 -> col 11 stride 24: 340 -> 454, 268 -> 358),
+0x800C8998/0x800C89B8 (fp = 8 -> 11, the x of that special draw); builder 0x800C8CC8 (first column -1 -> -4), 0x800C8E6C (18 -> 24);
+roofs 0x800C48B0 (+8 -> +56), 0x800C4C00 (18 -> 24), 0x800C4930/0x800C4944 (roof packets after 408*28 = 0x2CA0 instead of 306*28).
+Checks: table 0x8013A040 already takes the world map's 27x17 (918 B) > 24x17 (816 B). Packet regions per layer are 0xC9E0 bytes; in a
+town state only the first 0x217C were used. No other fixed-offset reader of 0x8013A040 found (search lui 0x8014 + imm A040..A400).
+24 columns: x from -(56+phase) to 328-phase, covers the 16:9 need -43..299 at every phase.
+Not yet: people (W4) may still appear/vanish at the old edge; the special draw at 0x800C8930 (flag 0x8016ECF2, looks like a door/
+tile animation at the party) is the riskiest change: test doors, chests, stairs. Cost: the patched words go through the executable-
+RAM path (maybe interpreted until recompiled): watch game-step time.
+W3 RESULT (user 20:34, run-w3.log): towns + Garland's cave 'looked great', doors/chest fine, nothing slower. Townspeople vanish at
+  the old edge (expected). Battle start: the white-out flash goes 4:3 (full-2D classifier), battles 4:3: expected for now (W5).
+W4 (Dec 20 ~20:55): townspeople, added to src/ff1_widescreen.c as a second site group (each group applied only when its own anchors
+  match). Person routine 0x800DA638: tile column relative to the camera tile (byte 0x800BDF98) + 9 < 19 -> +12 < 25 (0x800DA8D8,
+  0x800DA8F0); x = person - camera + 16, x < 280 unsigned, then x - 8 -> + 64, < 376, - 56 (0x800DAEC0, 0x800DAF28, 0x800DAF4C):
+  x shown -64..311, same final position. Rows/y unchanged (0x800DA9B0 sltiu 17, 0x800DAF44 sltiu 264). Wrap code at 0x800DAE88
+  (map width*16 - 112) untouched: a person across a map's wrap seam may sit wrong near a town's very edge. NOT BUILT.
+W4 RESULT (user 20:40, run-w4.log): 'incredible, no problems, looked fantastic'. Towns, people at the sides: OK.
+OPEN for widescreen: (1) airship: sides show the tilted plane's jumping edge and no sky -> show 4:3 or extend (W5); (2) battle start
+  flash + battles + menus go 4:3 (full-2D classifier): decide per scene with gpu_ws_set_native_scene_predicate; (3) THE BIG ONE:
+  Smooth Motion (in-betweens), Gentle Camera, Still Softening do not apply to the wide picture yet (present_wide_fbo_impl);
+  (4) ship 'wonky' (Dec 20 note); (5) water animation rate.
