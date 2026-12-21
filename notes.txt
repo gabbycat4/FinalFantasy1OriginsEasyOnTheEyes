@@ -478,3 +478,30 @@ Step 3 BUG 2 (user, run46 + townstorejudder.mp4): camera judder walking into/out
 Step 3 BUG 2 SOLVED (camera-doors.csv): camera steps perfectly even (0 uneven), never cut short. At every door/exit the game stops the party
   and holds 15 steps before the fade; the camera's leftover lag glided on alone = 'slides after stopping'. User tried PSX_FF1_CAMERA=3: 'fixed it'.
   Default now 3 (src/ff1_easy_on_the_eyes.c, manifest text). Camera log (patch 0014) stays: off unless PSX_FF1_CAMERA_LOG is set.
+
+## v1.1 Step 0 DONE (user, Dec 20): psxrecomp pointer = d880ed91 in commits 7e13ed8 + 8ad6d30, pushed; commits now gabbycat4@users.noreply.github.com.
+## v1.1 W1 widescreen measuring (Dec 20 19:33-19:37, build-dev rebuilt, gpudump-20261220-*). Saves: old 128 KB card FF1Saves/FFOrigins-FF1.mcr
+## (12 FF1 saves, LV1..33, 24:45, same disc ID) copied to saves/card2.mcd; her own game stays on card1 (backup card1.mcd.before-w1). /FF1Saves/ git-ignored.
+  Files: 193317 + 193333 cave (2 tries), 193437 castle, 193530 town edge, 193605 townsperson leaving the side (30 frames), 193646 ship,
+  193713 canoe (standing still), 193726 airship try 1 (a menu/other screen, 646 cmds: ignore), 193736 airship.
+- CAVE, CASTLE, TOWN: same layout as the town of Nov 27: 2 tile layers of 299-328 tiles, x -8..280 (18 columns, 288 px), y -16..256, people
+  (2Ch) between, roof tiles after (2 in the cave, 9 in the castle, 6 in town), 4 border rects. 16:9 needs x -43..299: about 3 columns more
+  on the left, 2 on the right -> W3 (one draw loop for all indoor maps, probably).
+- TOWN EDGE: tiles still x -8..280 at the edge (something is drawn past the map; look at the PNG). Walking out = full-screen GP0 62h,
+  E1 0x240 (subtract), grey 39 -> 98 rising = the fade to black. W5: fades must cover the wide sides.
+- TOWNSPERSON: CLUT 3B52 drawn at x 264..280, i.e. beyond the shown 248 but inside the tile range: people are drawn as far as the tiles
+  (x 280). 16:9 needs 299 -> the people's distance check must widen with the tiles (W4). It walked 1 px every 6 steps up (y 16 -> 11).
+- SHIP: world-map layout, 918 tiles x -72..360 = all of 16:9 already drawn. Sailing up moves 2 px per step (in-betweens fine up to 16).
+  Ship sprite 4 x 2Ch at x 120..136, bobs 1 px (y 109 -> 108).
+- CANOE: world-map layout, 918 tiles x -72..360, party + canoe 14 pieces. Stood still in the capture.
+- AIRSHIP: TILTED. No 7Ch tiles: the map is 831-855 textured QUADS (2Ch) in 18 rows, row height growing 6 -> 17 px from top (y 35) to bottom
+  (y 229), quad width ~10 px at the top, 16 at the bottom: a perspective plane like FF2's airship. Rows x 4..265 at the top, -72..360 at the
+  bottom: the TOP of the 16:9 picture is NOT drawn yet. Airship 4 x 2Ch at x 120..136 y 76..92, its shadow = one 66h rect at y 117.
+  Consequences: (1) today our layers code sees no map run -> 'not map-first' -> airship flight is plain 60 Hz, no in-betweens, no gentle
+  camera; (2) plan Step 5a: a sharp redraw of this plane at screen resolution (as FF2) would help here; (3) widescreen: the plane must be
+  extended at the top rows (more quads per row) or redrawn by us.
+- Framework: our psxrecomp (d880ed91) HAS native-wide: docs/WIDESCREEN.md, NATIVE-WIDE-PROJECTION.md, ADAPTIVE_SCREEN_MASKS.md
+  (wide mirror, gpu_ws_set_view_anchor, gpu_ws_tag_background_prim, BG2D layers). Read these first in W2.
+- TO LOOK AT LATER (user, Dec 20): DRIVING THE SHIP feels 'a little wonky'. Not measured yet. Ideas: 2 px per step (vs walking 1) through
+  the gentle camera (lag cap 3 px), the ship sprite bobbing 1 px against the gliding map, or sailing steps not even (motion capture on the
+  ship: tools/ff1_measure.py motion + PSX_FF1_CAMERA_LOG; compare with PSX_FF1_CAMERA=0).
