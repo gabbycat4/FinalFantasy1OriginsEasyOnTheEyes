@@ -419,3 +419,62 @@ patches inside psxrecomp/). Repo: gabbycat4/FinalFantasy1OriginsEasyOnTheEyes. W
 committed by user 18:3x (4706656 + fix).
 Step 9 try 1: PACKAGING FAILED forbidden loading mods cd-speed + fast-loading -> CMakeLists EXCLUDE_BUILTIN_MODS; WINDOW_TITLE = project name.
 Step 9: AppImage VERIFIED (dist/FF1-Origins-Easy-on-the-Eyes-v1.0.0-linux-x86_64.AppImage). README: Windows unsupported/untested section.
+
+## v1.1 Step 1 (Dec 20 2026, Claude): patches/0007-savestate-undo-and-dates.patch WRITTEN, NOT APPLIED, NOT BUILT
+F7 screen: dates as 'DEC 18 05:57'; a 13th row UNDO = the game as it was before the last load (slot load or
+Shift+F5). savestate_poll captures before the load, writes state_80010EE4_undo.pst + .thumb only after it worked;
+loading UNDO swaps the two. Square on the undo row is refused. No safe resume PC: waits up to 0.5 s, then loads
+without an undo (run.log: 'savestate: undo kept' / 'NOT kept'). Not in netplay. savestate.c and the menu file are
+syntax-checked; the menu was drawn offline (measurements/savestate-menu-0007-preview.png).
+Open: ask about colours (newest green, others yellow, empty grey) and the pad button for the screen.
+Step 0 (psxrecomp pointer) was NOT done or re-checked on Dec 20; it must come first.
+Step 1 answers (user, Dec 20): colours and button as in Albert -> patches/0008-savestate-colours-and-share.patch, apply after 0007,
+NOT BUILT: newest state green, others and UNDO yellow, empty grey; Share (Select) tapped alone opens/closes the F7 screen (counts on
+release, not if another button was down). The old pad shortcut Select+R1 stays. Open: the game itself also sees that Select press.
+Dec 20, 04:05: CORRECTION: the build WORKS. Since Step 9 the program is named build-release/Final_Fantasy_I_Origins___Easy_on_the_Eyes;
+build-release/FF1Origins_Recompiled is the OLD v1.0-era file of Nov 27 (HANDOFF's run line is out of date). run36 + run37 were the old one.
+0007 + 0008 are applied and built in the new program, not yet played. User: built-in save states worked; Albert's style not needed.
+Next: 0 repair, 2 battle speed, widescreen, 3+4 camera + softening, 5b battle start, 6 menu, README + v1.1.
+
+## v1.1 Step 2 (Dec 20 2026): battle speed, 2x ONLY (user: no 3x). Measured by reading, nothing changed yet
+- MUSIC: Sony libsnd. SsStart = 0x80031250, tick mode word 0x80083318 = 3 (SS_TICK120) in all 4 RAM images + 2 save states: root counter 2,
+  target 0x89D0 at clock/8 = 120.0 calls/s of SsSeqCalled = 0x80031560, through the pointer at 0x80083320. So version A (music at its own speed
+  and pitch) = psx_mod_register_function_override on 0x80031560: at 2x handle (= skip) every 2nd call. To be proven: that the interrupt's call passes
+  through the override tier, and what happens to effects and the fanfare.
+- SOUND CHIP: spu.c spu_catch_up, SPU_CYCLES_PER_SAMPLE 768 -> 1536 while at 2x = the player's time, right pitch.
+- SPEED: main.cpp manual fast-forward path (g_manual_turbo_latched); it throws the sound away (accelerated_audio_sink): not for battle speed.
+- BATTLE SIGNATURE: needs a state saved in a battle. New tools/ff1_state_ram.py takes the 2 MB RAM out of a .pst (works with the release build) and
+  --diff lists blocks only the battle has. World + town images do NOT differ in the mover code (both stay resident).
+- STEP COST in a battle: not measured. PSX_FRAME_WORK_LOG=measurements/work-battle.csv, lined up with the time of the battle state.
+Step 2 MEASURED (user, run38, 04:15-04:18, states in slots 2 battle / 3 victory text / 4 shop / 5 camp menu): producer waits 0. Step cost
+  (work-battle.csv): battle median 5.1-5.3 ms, p90 6.0-8.4, p99 about 10-12; field 7-10 ms. Two steps in 16.7 ms fit. Battle overlay 0x800C4000-0x80139000: 250
+  functions only there. Signature of 6 words: 6/6 in battle + victory text, 0/6 on world map, town, shop, camp menu.
+Step 2 WRITTEN, NOT BUILT: patches/0009-battle-speed-2x.patch (spu_set_guest_speed; 2 steps per picture, half a period each, sound not dropped),
+  src/ff1_battle_speed.c (signature, every 2nd SsSeqCalled left out), package ff1.battle-speed (default On), CMakeLists EXTRAS_SOURCES.
+  main.cpp itself not compiled here. Check in run log: 'Battle Speed: battle over ... calls, left out' = calls about 2 per fast step, half left out;
+  0 calls = the override is not reached and the music has twice the tempo. Listen: fanfare, hit sounds, crackle at battle start/end.
+Step 2 RESULT (user, run39, 5 battles): 'everything ran great', music great. Log: exactly half of the music calls left out (929 of 1858 ...).
+  Wish: the cursor moves too fast while choosing. Producer waits 0 -> 108 at a battle start, then 448 in town: leaving 2x in the middle of a pair
+  made a 1.5-period gap, rounded up by dc_assign_nominal, and the queue stayed too full.
+Step 2b WRITTEN, NOT BUILT: battle phase word 0x80176F40 (3 = choosing, calls 0x800C8FF8; 7 = victory text); 1x while 3 (src/ff1_battle_speed.c);
+  patches/0010-battle-speed-whole-pairs.patch (2x ends only after a whole pair). Check: producer waits 0 again after several battles.
+Step 2b RESULT (user, run40, 4 battles): 'everything seemed great'. Producer waits 0 to the end, queue high 12, half of the music calls left out. BATTLE SPEED DONE.
+v1.1 Step 4 STILL SOFTENING (Dec 20, user wants it now, before widescreen and camera) WRITTEN, NOT BUILT: patches/0011-ff1-still-softening.patch:
+  1-2-1 both ways, last pass at window resolution (after pres_record, before the OSD) on real AND in-between pictures; amount = 40 % x (1 - map px per step),
+  at most 0.06 a step (about 7 steps), in-betweens interpolate it. Switch 'Still Softening' (default On). Env PSX_FF1_STILL_SOFT=0..100,
+  PSX_FF1_STILL_SOFT_FIELD=1 = battles and menus stay sharp (ask which she likes). No eased camera yet: starts/stops still sudden, only the sharpness fades.
+Step 4 RESULT (user, run41, everything soft incl. battles/menus, 40 %): 'seemed great'. Producer waits 0. Version 2 (maps only) not tried (no run42.log).
+v1.1 Step 3 GENTLE CAMERA (Dec 20) WRITTEN, NOT BUILT: patches/0012-ff1-gentle-camera.patch + switch 'Gentle Camera' (default On, env PSX_FF1_CAMERA=1..7 px).
+  Curve tested alone: walk 13 steps up / 13 down (1/13 px per step), run 1/3 px per step, lag at most 6 (walk) / 5 (run) / 7.5 px, ends exactly on the real map.
+  FOUND: 7Dh tiles (about 50 in towns, raw 16x16) are map, not fixed: they stood still in the in-betweens until now (wobble under 1 px). Now map.
+  Windows and the 8 px bars get their own layer (op 6 OVER); outside the bars' inner edge the last snapshot is shown unshifted. Softening follows the shown speed.
+  The real shaders were run on a made-up scene (llvmpipe): 0 wrong pixels at 9 camera positions, person half under a bar, roof, window.
+  To watch: things that are neither 7Ch/7Dh nor 2Ch pieces (ships? chests? light?) would slide against the map; NPCs appearing at the edge; battle start (lag drops at once).
+Step 3 BUG (user run43, video churchff1messeduplights...mp4, state slot 1 in the church): window light beams + party + priest slide while the camera eases.
+  Drawing list read from the save state's RAM (OT 0x801394CC): 02 7Cx305 66x3 2Cx4 7Cx304 7Dx8 2Cx6 7Cx3 60x4. The 66h light rects triggered OVER
+  (patch 0012 took any non-piece op for a window), so the light and the priest stayed unshifted and untracked. Fix: patches/0013-ff1-map-decorations.patch,
+  64h-67h after map tiles and before any window/bar = map class. Still Softening 40 % confirmed good by user. Camera log: largest lag 7.23 px, waits 0.
+Step 3 BUG 2 (user, run46 + townstorejudder.mp4): camera judder walking into/out of shops and towns; gone with PSX_FF1_CAMERA=0. Phone video at 30 fps cannot tell. patches/0014-ff1-camera-log.patch: PSX_FF1_CAMERA_LOG=file, one line per game picture.
+Step 3 BUG 2 SOLVED (camera-doors.csv): camera steps perfectly even (0 uneven), never cut short. At every door/exit the game stops the party
+  and holds 15 steps before the fade; the camera's leftover lag glided on alone = 'slides after stopping'. User tried PSX_FF1_CAMERA=3: 'fixed it'.
+  Default now 3 (src/ff1_easy_on_the_eyes.c, manifest text). Camera log (patch 0014) stays: off unless PSX_FF1_CAMERA_LOG is set.

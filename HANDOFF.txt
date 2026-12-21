@@ -1,54 +1,53 @@
-FF1 ORIGINS RECOMP - HANDOFF NOTES (for a new chat)  2026-11-27
-================================================================
-Paste this file (or point the new chat at it) to continue. Full history: notes.txt (Steps 1-5.3).
-Plan: ~/Projects/FinalFantasyOriginsrecomp.txt (v2) and ~/Projects/WarriorsOfTheEternalSunRecomp/notes.txt.
+FF1 ORIGINS v1.1 - HANDOFF (Dec 20 2026, end of the first v1.1 chat)
+=====================================================================
+Read this, then ~/Projects/FF1Origins_v1.1_plan.txt (the plan), FF1OriginsRecomp/notes.txt (diary, newest at the end)
+and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects.
 
-WHO / HOW WE WORK
-- User runs all builds and git. Shell is fish: no heredocs, comments start with #, every command block
-  starts with: cd ~/Projects/FF1OriginsRecomp
-- One step at a time, measure before changing. Explain PS1 terms plainly; say honestly when something is hard.
-- User is very sensitive to motion blur, flashing, shaking and uneven scrolling, and describes what they see;
-  explain the technical reason. No eye-safety warnings needed (user said so).
-- Every addition: an On/Off switch on the launcher Mods page with a comfortable default.
-- User works night shifts; limited data, so keep chats efficient.
+HOW WE WORK (unchanged)
+- She runs builds and git; shell is fish. Every command with its full cd path. One step at a time, measure before changing.
+- Very sensitive to motion, flashing, sliding; describes what she sees well and films the screen with her phone (30 fps: shows
+  WHAT moves, not the timing). Save states (F7) at the spot of a bug are the best evidence: tools/ff1_state_ram.py takes the
+  2 MB RAM out of a .pst, and the game's drawing list can be read from that RAM (ordering table at 0x801392CC / 0x801394CC,
+  see notes "Step 3 BUG"). No eye-safety warnings.
+- THE PROGRAM IS build-release/Final_Fantasy_I_Origins___Easy_on_the_Eyes. build-release/FF1Origins_Recompiled is an old
+  Nov 27 file: never use it (HANDOFF lines before Dec 20 named it).
+- Build: patch -d psxrecomp -p1 < patches/00NN-...patch ; cmake --build build-release 2>&1 | tee build-NN.log
+  5 warnings are normal (framework code). Check the program's date after a build.
 
-PROJECT
-- ~/Projects/FF1OriginsRecomp, framework in psxrecomp/ (submodule, our patches in patches/0001-0006).
-- Disc: ~/Projects/FF1Origins-disc/ (v1.0 release despite "v1.1" name). FF1 boots directly via game.toml
-  [game] exe = "disc/FF1/START.UP" (patch 0001).
-- Builds: build-release (play/AppImage):  cmake --build build-release
-          build-dev (debug server, measuring, -DPSX_DEBUG_TOOLS=ON)
-- Run:   ./build-release/FF1Origins_Recompiled 2>&1 | tee runNN.log
-- NEVER publish build-*/overlay_captures.json or RAM dumps (copyrighted game code).
+DONE IN v1.1 SO FAR (all on the Mods page, all default On, all tested by her)
+- Step 1 save states: F7 / Select+R1 / Share alone; 13th row UNDO (game before the last load); dates "DEC 20 05:57";
+  Albert colours (newest green). patches 0007, 0008.
+- Step 2 Battle Speed 2x (Gameplay): battles 2x, normal speed while choosing commands/spells/targets (battle phase word
+  0x80176F40 == 3), music at its own speed (every 2nd SsSeqCalled 0x80031560 left out), sound chip on the player's clock.
+  patches 0009, 0010, src/ff1_battle_speed.c, package ff1.battle-speed.
+- Step 4 Still Softening 40 % (Easy on the Eyes): 1-2-1 at window resolution, fades with the shown camera speed. patch 0011.
+  She liked "everything still is soft" (battles + menus too); PSX_FF1_STILL_SOFT_FIELD=1 (maps only) exists, untried.
+- Step 3 Gentle Camera (Easy on the Eyes): PSX_FF1_CAMERA = max lag in px, DEFAULT 3 (7 made the map slide on alone at
+  doors, where the game freezes the party 15 steps before the fade). patches 0012, 0013 (64h-67h rects after map tiles =
+  map, e.g. church window light), 0014 (PSX_FF1_CAMERA_LOG=file, one line per picture; off unless set).
+  Things that are not 7Ch/7Dh tiles, 2Ch pieces or 64h-67h could still slide while the camera trails: watch new places.
+- Producer waits 0 in every run since patch 0010.
 
-DONE
-- Step 1-4: FF1-only boot, measurements (tools/ff1_measure.py, tools/mipsdis.py).
-- Step 5: 240 Hz smooth scrolling on world map, towns, dungeons, Inn.
-  * patch 0002: display clock + present thread (16 slots, 2-period delay, phase lock), Wayland surfaceless EGL.
-  * patch 0003: FF1 layer snapshots + 3 in-between pictures per game step (tile-vote movement).
-  * Result: 239.7 pictures/s, drops only at window/fullscreen switches. User: "seemed decent".
-- Step 5.3 (committed): Mods page switch "Easy on the Eyes > Smooth Motion (240 Hz)", default On.
-  * mods/preloaded/packages/ff1.easy-on-the-eyes/1.0.0/manifest.toml
-  * src/ff1_easy_on_the_eyes.c (CMake EXTRAS_SOURCES): activation plugin setenv(...,0) the settings
-    (typed env vars still win for tests).
-  * Playable Replays overridden to default Off (caused 1 Hz hitches):
-    mods/preloaded/packages/psx.integration.playable-replays/1.0.0/manifest.toml
-  * CONFIRMED (run23/run24, plain run): switch works, producer waits 0, overflow 0. Committed 9a3fbbd.
-- Step 5.4 (user: 'seemed decent', run26): patch 0004 Smooth People + Mods switch "Smooth People" (default On).
-  See notes.txt Step 5.4. Townspeople walk 1 px / 6 steps; now glide 1/6 px per step.
+OPEN FOR v1.1 (her order for the next chats)
+1. Calm Battle Start (plan Step 5b): the game's battle start = map redrawn as 239 one-line strips sliding sideways + white-out
+   over 28 steps + fade over 16 (measured Nov 27, gpudump-20261127-155045). Replace with: picture stands still and fades
+   gently to black while the sound plays (as FF2's "Battle start: Calm"). Switch, default On. Small-medium job.
+2. Reduce Random Battles (NEW, her wish): a switch with e.g. Normal / Half / Off (FF2-style). Find the encounter check:
+   record RAM while walking until a battle (tools/ff1_measure.py dashprobe / findcam pattern, + ff1_state_ram.py diffs of
+   states saved one step before a battle), look for a step counter or an RNG compare in the town/world movers (0x800D34A0,
+   0x800EE548) or the code they call. Then a VBlank plugin like src/ff1_world_map_dash.c. Story battles must stay.
+   Medium job, mostly measuring. Can go with or after 1.
+3. Widescreen (plan section WIDESCREEN, W1-W5): the biggest job, own chat. Start with W1 measurements. The gentle camera
+   (3 px) and still softening must be widened with it.
+4. In-game menu (plan Step 6), then README (F5/F7/Tab, all new switches), VERSION 1.1.0, release notes, AppImage
+   (--allow-dirty, fresh --work-dir), plasma test.
 
-NEXT (user 18:02: 'looks perfect'; SKIP the rest of Step 6, Step 7, battle/menu smoothing)
-- Step 6.1 Calm Poison Flash + 6.3 Hide Critical Hit Flash: DONE, committed (0e6128f), crit tested (run32).
-1. Step 8 World Map Dash: WRITTEN (src/ff1_world_map_dash.c, package ff1.world-map-dash, notes Step 8);
-   build + test (hold Circle on the world map; check ships/airship, battles after running), then commit.
-2. Question from user: is the game beatable start to finish? (answered: very likely; no full playthrough yet;
-   keep several saves; psx_last_run_report.json + runNN.log tell us what happened if anything breaks).
-3. Step 9 GitHub + AppImage in progress (notes Step 9).
+GIT
+- Step 0 (repair the psxrecomp pointer, plan file) must be done before the first push if it is not yet.
+- Dec 20 work committed by her at the end of this chat (if she did): patches 0007-0014, src/, mods/, tools/ff1_state_ram.py,
+  notes.txt, CMakeLists.txt, HANDOFF.txt.
 
-USEFUL FACTS
-- World-map camera X 0x80191914, Y 0x80191918 (pixels); tile bytes 0x80083E58. FF1: 60 steps/s, 1 px/step.
-- World-map frame: FILL, ~918 GP0 0x7C 16x16 tiles in 2 layers, party = 5 GP0 0x2C quads, 4 black border rects.
-- Measure: env PSX_DEBUG_SERVER=1 ./build-dev/FF1Origins_Recompiled ; python3 tools/ff1_measure.py gpudump --frames N
-- Stale .git/index.lock once blocked a commit: rm .git/index.lock if git says 'File exists'.
-- Debug server 127.0.0.1:4370 serves ONE request per TCP connection (connect per command).
-- Release builds have no frame history; measure with build-dev.
+STARTING PROMPT FOR THE NEXT CHAT
+"Read ~/Projects/FF1Origins_HANDOFF_Dec20_2026.txt, then the files it names. Ask for access to ~/Projects.
+ Goal: FF1 Origins v1.1, next: Calm Battle Start, then Reduce Random Battles. One step at a time, measure before changing;
+ I run the builds and git (fish). Give me every command with its full cd path."

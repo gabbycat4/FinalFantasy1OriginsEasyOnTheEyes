@@ -1,0 +1,289 @@
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-12-20 10:11:44.913000000 +0000
++++ b/runtime/src/gpu.c	2026-12-20 10:11:44.945000000 +0000
+@@ -7827,9 +7827,11 @@
+  * gr_ff1_layer_mark(op, a, b, c, d):
+  *   0 BEGIN  draw area x, y, w, h       (a full-area FILL starts a frame)
+  *   1 MARK   class of the run that ended (1 map, 0 fixed) at every change
++ *   6 OVER   (patch 0012) windows or the black border bars start here, in the
++ *            same run as the people: snapshot the people first
+  *   2 PHASE  first map tile's vertex x, y (the 16-px grid offset = camera)
+  * and keeps one snapshot per run for 240 Hz in-betweens (gpu_gl_renderer.c). */
+-static int s_ff1l_on = -1, s_ff1l_in = 0, s_ff1l_cls = -1, s_ff1l_first = 0;
++static int s_ff1l_on = -1, s_ff1l_in = 0, s_ff1l_cls = -1, s_ff1l_first = 0, s_ff1l_over = 0;
+ static uint32_t s_ff1l_tp = 0;
+ static uint64_t s_ff1l_frames = 0, s_ff1l_marks = 0, s_ff1l_tiles = 0, s_ff1l_moves = 0, s_ff1l_cuts = 0;
+ /* Map movement by vote: every tile of the frame's first map run (its texture
+@@ -7893,6 +7895,7 @@
+             gr_ff1_layer_mark(0, x1, y1, x2 - x1 + 1, y2 - y1 + 1);
+             s_ff1l_in = 1;
+             s_ff1l_cls = -1;
++            s_ff1l_over = 0;
+             s_ff1l_first = 0;
+             s_ff1l_ncur = 0;
+             if (++s_ff1l_frames % 600 == 0)
+@@ -7905,8 +7908,12 @@
+         }
+     }
+     if (!s_ff1l_in || op < 0x20 || op > 0x7F) return;   /* drawing commands only */
+-    const int cls = (op == 0x7C) ? 1 : 0;
+-    if (cls) {
++    /* patch 0012: 7Dh (the same 16x16 tile, drawn raw) is map too: in towns
++     * about 50 tiles sit on the map's grid and move with it (measured in
++     * gpudump-20261127-055956). Only 7Ch tiles vote. */
++    const int cls = (op == 0x7C || op == 0x7D) ? 1 : 0;
++    if (cls) s_ff1l_over = 0;
++    if (op == 0x7C) {
+         s_ff1l_tiles++;
+         if (s_ff1l_cls < 0) s_ff1l_first = 1;           /* the frame starts with map tiles */
+         if (s_ff1l_first && s_ff1l_ncur < FF1L_MAXT) {
+@@ -7924,12 +7931,19 @@
+         gr_ff1_layer_mark(1, s_ff1l_cls, 0, 0, 0);
+         s_ff1l_marks++;
+     }
++    /* patch 0012: the first thing of a fixed run that is no sprite piece is a
++     * window or a border bar. It stays where it is when the camera trails, so
++     * it gets a layer of its own, and its pieces are nobody's. */
++    if (!cls && (op & 0xFC) != 0x2C && !s_ff1l_over && s_ff1l_ncur > 0) {
++        if (s_ff1l_cls == 0) gr_ff1_layer_mark(6, 0, 0, 0, 0);
++        s_ff1l_over = 1;
++    }
+     s_ff1l_cls = cls;
+     /* patch 0004 (Smooth People): every textured 4-point piece of a fixed run
+      * (people are built from 8x8 / 16x8 pieces, GP0 2Ch-2Fh) is reported as
+      * 3 PIECE (x0|y0<<16, x1|y1<<16, CLUT) in draw-area pixels, so the
+      * backend can move each person on its own between game steps. */
+-    if (!cls && (op & 0xFC) == 0x2C) {
++    if (!cls && !s_ff1l_over && (op & 0xFC) == 0x2C) {
+         int ax1, ay1, ax2, ay2;
+         gr_get_draw_area(&ax1, &ay1, &ax2, &ay2);
+         int mnx = 1 << 20, mny = 1 << 20, mxx = -(1 << 20), mxy = -(1 << 20);
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-20 10:11:44.910000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-20 10:11:44.961000000 +0000
+@@ -10058,6 +10058,7 @@
+     Ff1Piece  pc[FF1_MAX_PIECES]; int npc, pc_ovf;   /* patch 0004 */
+     Ff1Person pp[FF1_MAX_PEOPLE]; int npp;
+     int people_move, people_lag;
++    float cx, cy;                                /* patch 0012: shown map minus real map, px */
+     int tint; float ta;                          /* patch 0005: poison green (0 none), shown tint 0..1 */
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+@@ -10069,6 +10070,7 @@
+ static GLint    s_ff1_uL[FF1_MAX_LAYERS], s_ff1_uN, s_ff1_uCls0, s_ff1_uCls1, s_ff1_uShift, s_ff1_uRect;
+ static GLint    s_ff1_uNs, s_ff1_uSr, s_ff1_uSx;                      /* patch 0004 */
+ static int      s_ff1_ppl = -1;
++static GLint    s_ff1_uEdge;                                            /* patch 0012 */
+ static GLint    s_ff1_uTint;                                            /* patch 0005 */
+ static float    s_ff1_ta = 0.f, s_ff1_tint_g = 120.f, s_ff1_tint_s = -1.f;
+ static uint64_t s_ff1_flashes = 0;
+@@ -10089,6 +10091,9 @@
+     "uniform int u_ns; uniform vec4 u_sr[32]; uniform vec4 u_sx[32];\n"
+     /* patch 0005: x = poison green (0..1), y = how far towards the game's 50/50 flash */
+     "uniform vec2 u_tint;\n"
++    /* patch 0012: the picture inside the black bars (uv); outside it the last
++     * snapshot is shown as it is, so a trailing map never shows under a bar */
++    "uniform vec4 u_edge;\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
+     "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
+     "void lay(int i, int cls, sampler2D A, sampler2D B, inout vec4 c){\n"
+@@ -10111,6 +10116,10 @@
+     "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
+     "  if (u_n > 4) lay(4, u_cls1.x, L4, L3, c);\n"
+     "  if (u_n > 5) lay(5, u_cls1.y, L5, L4, c);\n"
++    "  if (u_edge.z > 0.0 && !inr(v_uv, u_edge)) {\n"
++    "    c = u_n > 5 ? textureLod(L5, v_uv, 0.0) : u_n > 4 ? textureLod(L4, v_uv, 0.0) : u_n > 3 ? textureLod(L3, v_uv, 0.0)\n"
++    "      : u_n > 2 ? textureLod(L2, v_uv, 0.0) : u_n > 1 ? textureLod(L1, v_uv, 0.0) : textureLod(L0, v_uv, 0.0);\n"
++    "    o = c; return; }\n"
+     "  if (u_tint.y > 0.0) c.rgb = mix(c.rgb, (c.rgb + vec3(0.0, u_tint.x, 0.0)) * 0.5, u_tint.y);\n"
+     "  o = c; }\n";
+ 
+@@ -10163,7 +10172,7 @@
+         F->x = a; F->y = b; F->w = c; F->h = d; F->scale = s_hr_scale;
+         F->n = 0; F->cur = -1; F->has_phase = 0; F->overflow = 0; F->state = 1; F->id = ++s_ff1_ids;
+         F->npc = 0; F->pc_ovf = 0; F->npp = 0; F->people_move = 0; F->people_lag = 0;
+-        F->tint = 0; F->ta = 0.f;
++        F->tint = 0; F->ta = 0.f; F->cx = F->cy = 0.f;
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10177,6 +10186,10 @@
+     } else if (op == 2) {                            /* MOVE: map moved (a,b) since the last frame; c = sure */
+         F->px = a; F->py = b; F->has_phase = c ? 1 : 0;
+         if (F->cur < 0) F->cur = 1;
++    } else if (op == 6) {                            /* OVER (patch 0012): the people so far, then windows / bars */
++        if (F->cur != 0) return;
++        if (F->n < FF1_MAX_LAYERS - 1) { ff1_snap(F, F->n); F->cls[F->n] = 0; F->n++; }
++        else F->overflow = 1;
+     } else if (op == 4) {                            /* TINT (patch 0005): poison flash, a = green */
+         F->tint = a > 0 ? a : 0;
+     } else if (op == 3) {                            /* PIECE (patch 0004): bbox a=(x0,y0) b=(x1,y1), c = CLUT */
+@@ -10193,7 +10206,9 @@
+  * composite texture. Returns 1 on success. GL state is restored. */
+ /* t = k/4 of the way to the next frame; people = move people by their own
+  * shifts (patch 0004: lag + t * movement), else they stay as drawn. */
+-static int ff1_compose(const Ff1Frame *P, float sx, float sy, float t, int people, float ta) {
++/* ex, ey = the part of (sx, sy) that is the trailing camera (patch 0012): the
++ * people stand on the map, so it moves them too. */
++static int ff1_compose(const Ff1Frame *P, float sx, float sy, float ex, float ey, float t, int people, float ta) {
+     const int W = P->w * P->scale, H = P->h * P->scale;
+     if (!s_ff1_prog) {
+         s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
+@@ -10210,6 +10225,7 @@
+             s_ff1_uSr = p_glGetUniformLocation(s_ff1_prog, "u_sr");
+             s_ff1_uSx = p_glGetUniformLocation(s_ff1_prog, "u_sx");
+             s_ff1_uTint = p_glGetUniformLocation(s_ff1_prog, "u_tint");
++            s_ff1_uEdge = p_glGetUniformLocation(s_ff1_prog, "u_edge");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+@@ -10254,12 +10270,17 @@
+     p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
+     p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
+     p_glUniform2f(s_ff1_uShift, sx / (float)P->w, sy / (float)P->h);
++    if (ex != 0.f || ey != 0.f)                  /* the bars are 8 px on every side (GP0 60h, measured) */
++        p_glUniform4f(s_ff1_uEdge, 8.f / (float)P->w, 8.f / (float)P->h,
++                      1.f - 8.f / (float)P->w, 1.f - 8.f / (float)P->h);
++    else
++        p_glUniform4f(s_ff1_uEdge, 0.f, 0.f, 0.f, 0.f);
+     {   /* patch 0004: one rect per (person, layer) */
+         float sr[FF1_MAX_SPR * 4], sxv[FF1_MAX_SPR * 4];
+         int ns = 0;
+         for (int i = 0; people && i < P->npp; i++) {
+             const Ff1Person *q = &P->pp[i];
+-            const float ox = q->dx - q->wx + t * q->nx, oy = q->dy - q->wy + t * q->ny;
++            const float ox = q->dx - q->wx + t * q->nx + ex, oy = q->dy - q->wy + t * q->ny + ey;
+             for (int L = 1; L < P->n; L++) {
+                 int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20), any = 0;
+                 for (int j = 0; j < P->npc; j++) {
+@@ -10421,6 +10442,55 @@
+     }
+ }
+ 
++/* ---- patch 0012: Gentle Camera --------------------------------------------
++ * The game's camera starts and stops at once: 0 to 1 px a step (2 running).
++ * The SHOWN map follows the real one with a small lag instead: its speed grows
++ * and falls by the same little amount every step, and it ends exactly where
++ * the game's map is. Only the picture changes; the party walks a little ahead
++ * of the middle meanwhile. The lag stays under 8 px, the width of the game's
++ * black border bars, so no empty edge is ever seen. The acceleration is the
++ * gentlest that allows this for the speed at hand. A cut (door, battle,
++ * window change of scene) drops the lag at once. PSX_FF1_CAMERA=1..7 = the
++ * lag in px (0 off); needs Smooth People, which moves the people along. */
++static float s_ff1_cam_cap = -1.f, s_ff1_cam_e[2], s_ff1_cam_v[2], s_ff1_cam_m = 1.f, s_ff1_cam_maxlag = 0.f;
++static uint64_t s_ff1_cam_cuts = 0, s_ff1_cam_steps = 0;
++static int ff1_camera_on(void) {
++    if (s_ff1_cam_cap < 0.f) {
++        const char *e = getenv("PSX_FF1_CAMERA");
++        float v = (e && e[0]) ? (float)atof(e) : 0.f;
++        s_ff1_cam_cap = v < 1.f ? 0.f : v > 7.f ? 7.f : v;
++        if (s_ff1_cam_cap > 0.f)
++            fprintf(stdout, "psxrecomp: FF1 gentle camera: trails by up to %.0f px\n", (double)s_ff1_cam_cap);
++    }
++    return s_ff1_cam_cap > 0.f && ff1_people_on();
++}
++static void ff1_camera_cut(void) {
++    if (s_ff1_cam_e[0] != 0.f || s_ff1_cam_e[1] != 0.f) s_ff1_cam_cuts++;
++    s_ff1_cam_e[0] = s_ff1_cam_e[1] = s_ff1_cam_v[0] = s_ff1_cam_v[1] = 0.f;
++    s_ff1_cam_m = 1.f;
++}
++static void ff1_camera_step(int mx, int my) {     /* the real map moved (mx, my) px */
++    const float mv[2] = { (float)mx, (float)my }, C = s_ff1_cam_cap;
++    const float ax = fabsf(mv[0]), ay = fabsf(mv[1]), big = ax > ay ? ax : ay;
++    if (s_ff1_cam_e[0] == 0.f && s_ff1_cam_e[1] == 0.f && s_ff1_cam_v[0] == 0.f && s_ff1_cam_v[1] == 0.f)
++        s_ff1_cam_m = 1.f;
++    if (big > s_ff1_cam_m) s_ff1_cam_m = big > C ? C : big;
++    const float a = s_ff1_cam_m * s_ff1_cam_m / (2.f * C - s_ff1_cam_m);
++    for (int i = 0; i < 2; i++) {
++        const float e = s_ff1_cam_e[i] + mv[i], s = e < 0.f ? -1.f : 1.f;
++        const float E = e * s, V = s_ff1_cam_v[i] * s;
++        const float brake = (-a + sqrtf(a * a + 8.f * a * E)) * 0.5f;   /* can still stop in time */
++        float n = (V < 0.f ? 0.f : V) + a;
++        if (n > brake) n = brake;
++        if (E - n > C + 0.5f) n = E - (C + 0.5f);
++        if (n > E || E < 0.02f) n = E;
++        s_ff1_cam_v[i] = n * s;
++        s_ff1_cam_e[i] = (E - n) * s;
++        if (E - n > s_ff1_cam_maxlag) s_ff1_cam_maxlag = E - n;
++    }
++    s_ff1_cam_steps++;
++}
++
+ /* At a present of (disp rect): finalize the frame drawn there, decide the
+  * in-between pair with the previously shown frame. Returns the finalized
+  * frame (or NULL) and, via *pair_prev, the previous frame when in-betweens
+@@ -10436,7 +10506,7 @@
+     if (!F) return NULL;
+     s_ff1st.finals++;
+     if (F->n < FF1_MAX_LAYERS) {
+-        const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : 1 - F->cls[F->n - 1];
++        const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : F->cur == 0 ? 0 : 1 - F->cls[F->n - 1];
+         ff1_snap(F, F->n);
+         F->cls[F->n] = c;
+         F->n++;
+@@ -10464,6 +10534,10 @@
+     else if (F->px < -16 || F->px > 16 || F->py < -16 || F->py > 16) why = 4;
+     const int ppl = ff1_people_on();
+     if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1) ? P : NULL, F->px, F->py);
++    if (ff1_camera_on()) {                           /* patch 0012 */
++        if (why == 0 && F->cls[0] == 1) ff1_camera_step(F->px, F->py); else ff1_camera_cut();
++        F->cx = -s_ff1_cam_e[0]; F->cy = -s_ff1_cam_e[1];
++    }
+     switch (why) {
+     case 1: s_ff1st.nopair++;  return F;
+     case 2: s_ff1st.gap++;     return F;
+@@ -10475,7 +10549,8 @@
+     }
+     *dx = F->px;
+     *dy = F->py;
+-    if (!*dx && !*dy && !(ppl && P->people_move) && P->ta == 0.f && F->ta == 0.f) { s_ff1st.zero++; return F; }
++    if (!*dx && !*dy && !(ppl && P->people_move) && P->ta == 0.f && F->ta == 0.f &&
++        P->cx == 0.f && P->cy == 0.f && F->cx == 0.f && F->cy == 0.f) { s_ff1st.zero++; return F; }
+     if (!*dx && !*dy) s_ff1ps.still_pairs++;
+     s_ff1st.pairs++;
+     *pair_prev = P;
+@@ -10534,6 +10609,10 @@
+     if (map && F->has_phase) {
+         const int ax = F->px < 0 ? -F->px : F->px, ay = F->py < 0 ? -F->py : F->py;
+         speed = (float)(ax > ay ? ax : ay);
++        if (ff1_camera_on()) {                       /* patch 0012: the speed that is shown */
++            const float vx = fabsf(s_ff1_cam_v[0]), vy = fabsf(s_ff1_cam_v[1]);
++            speed = vx > vy ? vx : vy;
++        }
+         if (speed > 1.f) speed = 1.f;
+     }
+     if (!map && s_ff1_soft_field) speed = 1.f;
+@@ -10665,8 +10744,10 @@
+         ff1_soft_step(ff1_cur);
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+-                if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f,
+-                                 (float)k / 4.0f, ff1_people_on(),
++                const float ex = ff1_prev->cx + (ff1_cur->cx - ff1_prev->cx) * (float)k / 4.0f;
++                const float ey = ff1_prev->cy + (ff1_cur->cy - ff1_prev->cy) * (float)k / 4.0f;
++                if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f + ex, (float)(ff1_dy * k) / 4.0f + ey,
++                                 ex, ey, (float)k / 4.0f, ff1_people_on(),
+                                  ff1_prev->ta + (ff1_cur->ta - ff1_prev->ta) * (float)k / 4.0f)) break;
+                 p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+                 glDisable(GL_SCISSOR_TEST);
+@@ -10697,6 +10778,9 @@
+                     (unsigned long long)s_ff1st.gap, (unsigned long long)s_ff1st.ovf,
+                     (unsigned long long)s_ff1st.nophase, (unsigned long long)s_ff1st.notmap,
+                     (unsigned long long)s_ff1st.size);
++            if (s_ff1_cam_steps)
++                fprintf(stdout, "psxrecomp: FF1 gentle camera: %llu steps, largest lag %.2f px, cut short %llu times\n",
++                        (unsigned long long)s_ff1_cam_steps, (double)s_ff1_cam_maxlag, (unsigned long long)s_ff1_cam_cuts);
+             if (s_ff1_flashes)
+                 fprintf(stdout, "psxrecomp: FF1 calm poison flash: %llu flash steps, strength %.2f\n",
+                         (unsigned long long)s_ff1_flashes, (double)s_ff1_tint_s);
+@@ -10715,8 +10799,8 @@
+     int ff1_real_comp = 0;
+     if (ff1_cur && ff1_cur->state == 2 && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
+         ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry &&
+-        ((ff1_cur->people_lag && ff1_people_on()) || ff1_cur->ta > 0.f) &&
+-        ff1_compose(ff1_cur, 0.f, 0.f, 0.f, ff1_people_on(), ff1_cur->ta)) { ff1_real_comp = 1; s_ff1ps.real_comp++; }
++        ((ff1_cur->people_lag && ff1_people_on()) || ff1_cur->ta > 0.f || ff1_cur->cx != 0.f || ff1_cur->cy != 0.f) &&
++        ff1_compose(ff1_cur, ff1_cur->cx, ff1_cur->cy, ff1_cur->cx, ff1_cur->cy, 0.f, ff1_people_on(), ff1_cur->ta)) { ff1_real_comp = 1; s_ff1ps.real_comp++; }
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+     glDisable(GL_SCISSOR_TEST);
+     glViewport(0, 0, ww, wh);

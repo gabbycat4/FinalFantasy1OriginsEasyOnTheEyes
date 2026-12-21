@@ -72,7 +72,21 @@ static void ff1_hide_crit_activate(void) {
     fprintf(stdout, "psxrecomp: Hide Critical Hit Flash is on\n");
 }
 
+static void ff1_still_soft_activate(void) {
+    ff1_default("PSX_FF1_STILL_SOFT", "40");
+    fprintf(stdout, "psxrecomp: Still Softening is on\n");
+}
+
+static void ff1_gentle_camera_activate(void) {
+    ff1_default("PSX_FF1_CAMERA", "3");
+    fprintf(stdout, "psxrecomp: Gentle Camera is on\n");
+}
+
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
+    (void)psx_mod_register_activation_plugin("ff1.gentle-camera",
+                                             ff1_gentle_camera_activate);
+    (void)psx_mod_register_activation_plugin("ff1.still-softening",
+                                             ff1_still_soft_activate);
     (void)psx_mod_register_activation_plugin("ff1.smooth-motion",
                                              ff1_smooth_motion_activate);
     (void)psx_mod_register_activation_plugin("ff1.smooth-people",

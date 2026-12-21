@@ -1,0 +1,113 @@
+diff -ruN b/runtime/src/main.cpp c/runtime/src/main.cpp
+--- b/runtime/src/main.cpp	2026-12-20 08:53:52.872000000 +0000
++++ c/runtime/src/main.cpp	2026-12-20 08:57:53.608000000 +0000
+@@ -8905,6 +8905,25 @@
+     }
+ }
+ 
++/* Patch 0008: Share (Select) alone, as in Albert. It counts when let go, and
++ * only if no other button was down meanwhile, so Select+L1 / Select+R1 stay.
++ * Shared by the open and the closed screen: one tap is never seen twice. */
++static int savestate_share_tapped(void) {
++    static int down, spoiled;
++    const int now = p1_host_present() &&
++        p1_host_button_down(nullptr, SDL_CONTROLLER_BUTTON_BACK);
++    if (now) {
++        if (!down) spoiled = 0;
++        for (int code = 0; code < SDL_CONTROLLER_BUTTON_MAX; ++code)
++            if (code != SDL_CONTROLLER_BUTTON_BACK &&
++                p1_host_button_down(nullptr, code))
++                spoiled = 1;
++    }
++    const int tapped = down && !now && !spoiled && p1_host_present();
++    down = now;
++    return tapped;
++}
++
+ static void savestate_menu_poll_nav(uint32_t now_ms) {
+     static int prev_load, prev_save, prev_cancel, prev_toggle;
+     static int held_dir, last_step_ms;
+@@ -8931,6 +8950,7 @@
+     load = !(buttons & PAD_CROSS);
+     save = !(buttons & PAD_SQUARE);
+     cancel = !(buttons & PAD_CIRCLE);
++    const int share = savestate_share_tapped();
+ 
+     const int toggle = hotkey_shortcut_down(PSX_ASSIST_BIND_SAVE_STATE_MENU, g_hotkey_pad_save_state_menu);
+     if (savestate_menu_ignore_toggle_release) {
+@@ -8945,7 +8965,7 @@
+         savestate_menu_submit(0);
+     if (save && !prev_save)
+         savestate_menu_submit(1);
+-    if (cancel && !prev_cancel)
++    if (((cancel && !prev_cancel) || share) && savestate_menu_open)
+         savestate_menu_close();
+     prev_load = load;
+     prev_save = save;
+@@ -8983,7 +9003,8 @@
+ static void savestate_menu_poll_toggle_buttons(void) {
+     static int was_down;
+     int down = hotkey_shortcut_down(PSX_ASSIST_BIND_SAVE_STATE_MENU, g_hotkey_pad_save_state_menu);
+-    if (down && !was_down && !psx_rewind_is_open())
++    const int share = savestate_share_tapped();
++    if (((down && !was_down) || share) && !psx_rewind_is_open())
+         savestate_menu_toggle(0);
+     was_down = down;
+ }
+diff -ruN b/runtime/src/psx_savestate_menu.c c/runtime/src/psx_savestate_menu.c
+--- b/runtime/src/psx_savestate_menu.c	2026-12-20 08:53:52.864000000 +0000
++++ c/runtime/src/psx_savestate_menu.c	2026-12-20 08:58:01.585000000 +0000
+@@ -229,6 +229,21 @@
+     }
+ }
+ 
++/* Patch 0008, colours as in Albert: the newest state green, the others
++ * yellow, an empty one grey. The frame shows which row is selected. */
++static uint32_t row_colour(int row)
++{
++    int64_t t = 0, other = 0;
++    int i;
++    if (!savestate_slot_mtime(SSM_ROW_SLOT(row), &t)) return 0xFF7F8796u;
++    if (row == SAVESTATE_SLOTS) return 0xFFFFD24Du;
++    for (i = 0; i < SAVESTATE_SLOTS; i++)
++        if (i != row && savestate_slot_mtime(i, &other) &&
++            (other > t || (other == t && i < row)))
++            return 0xFFFFD24Du;
++    return 0xFF90E090u;
++}
++
+ static void rasterize_panel(void)
+ {
+     int i, first;
+@@ -259,11 +274,11 @@
+         int y = SSM_ROWS_Y + visible * (SSM_ROW_H + SSM_ROW_GAP);
+         int sel = (i == s_selected);
+         uint32_t bg = sel ? 0xFF2B2830u : 0xFF191D27u;
+-        uint32_t fg = sel ? 0xFFFFD24Du : 0xFFE2E5EBu;
++        uint32_t fg = row_colour(i);
+         uint32_t sub = sel ? 0xFFFFFFFFu : 0xFFB2B8C2u;
+         fill_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H, bg);
+         stroke_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H,
+-                    sel ? 0xFFFFD24Du : 0xFF303746u);
++                    sel ? 0xFFFFFFFFu : 0xFF303746u);
+         if (i == SAVESTATE_SLOTS)
+             snprintf(buf, sizeof(buf), "UNDO");
+         else
+@@ -281,7 +296,7 @@
+                       0xFF707887u, 1);
+         }
+         format_slot_status(SSM_ROW_SLOT(i), buf, sizeof(buf));
+-        draw_text(s_panel, SSM_ROWS_X + 278, y + 42, buf, sub, 1);
++        draw_text(s_panel, SSM_ROWS_X + 278, y + 42, buf, fg, 1);
+         if (i == SAVESTATE_SLOTS)
+             draw_text(s_panel, SSM_ROWS_X + 278, y + 22,
+                       "THE GAME BEFORE THE LAST LOAD", sub, 1);
+@@ -296,7 +311,7 @@
+         }
+         if (sel)
+             draw_text(s_panel, SSM_ROWS_X + SSM_ROWS_W - 88, y + 82,
+-                      "SELECT", 0xFFFFD24Du, 1);
++                      "SELECT", 0xFFFFFFFFu, 1);
+     }
+ 
+     fill_rect(s_panel, 0, 410, SSM_W, 70, 0xFF171B25u);

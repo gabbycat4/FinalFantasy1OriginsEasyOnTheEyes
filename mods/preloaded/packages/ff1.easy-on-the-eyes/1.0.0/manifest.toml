@@ -64,3 +64,25 @@ default_enabled = true
 [[plugin]]
 feature = "hide-critical-flash"
 id = "ff1.hide-crit"
+
+[[feature]]
+id = "still-softening"
+name = "Still Softening"
+description = "Enabled by default. Needs Smooth Motion. For monitors: a scrolling picture always looks a little soft and turns razor sharp the moment it stops, like a small flash. With this on, the still picture is softened very lightly (40 %), and that fades out smoothly while you walk and back in when you stop. Not needed on a plasma or tube TV. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "still-softening"
+id = "ff1.still-softening"
+
+[[feature]]
+id = "gentle-camera"
+name = "Gentle Camera"
+description = "Enabled by default. Needs Smooth Motion and Smooth People. The game's camera starts and stops all at once. With this on, the map picks up speed and slows down softly over about a tenth of a second, trailing the party by at most about 2.5 pixels. Only the picture changes: walking speed, doors and battles are the same. Applies on the next launch."
+group = "Easy on the Eyes"
+default_enabled = true
+
+[[plugin]]
+feature = "gentle-camera"
+id = "ff1.gentle-camera"

@@ -1,0 +1,46 @@
+diff -ruN a/runtime/src/main.cpp b/runtime/src/main.cpp
+--- a/runtime/src/main.cpp	2026-12-20 09:32:34.745000000 +0000
++++ b/runtime/src/main.cpp	2026-12-20 09:32:34.786000000 +0000
+@@ -1608,6 +1608,7 @@
+  * the game's music routine only every 2nd time. A held fast-forward wins. */
+ static int           s_battle_speed_wanted = 1;
+ static int           s_battle_speed_active = 1;
++static int           s_battle_speed_half = 0;  /* 1 = between the two steps of a pair */
+ extern "C" void psx_host_request_battle_speed(int speed) {
+     s_battle_speed_wanted = speed == 2 ? 2 : 1;
+ }
+@@ -10856,6 +10857,12 @@
+                              !turbo_loads_active && !fmv_skip_active && !g_headless &&
+                              !psx_netplay_active() && !psx_selfcheck_resim_active() &&
+                              g_frame_period_ms > 0.0) ? 2 : 1;
++    /* Patch 0010: back to 1x only after a whole pair. A single half step left
++     * a gap of 1.5 periods, which the display clock counted as 2: its queue
++     * then stayed half a picture too full (producer waits). */
++    if (s_battle_speed_half && s_battle_speed_wanted != 2 && !manual_turbo_requested &&
++        !turbo_loads_active && !fmv_skip_active)
++        s_battle_speed_active = 2;
+     spu_set_guest_speed((uint32_t)s_battle_speed_active);
+ 
+ #ifndef PSX_SDL_NO_AUDIO
+@@ -10977,18 +10984,17 @@
+     /* Patch 0009: battle speed 2x. Two game steps per shown picture, each
+      * waiting half a period, so pictures still arrive every 16.7 ms. */
+     {
+-        static int battle_skip = 0;
+         if (s_battle_speed_active == 2) {
+             manual_turbo_active = true;      /* paced here, not again below */
+             frame_pacer_wait(&s_frame_pacer, g_frame_period_ms / 2.0);
+             latency_ring_mark(LAT_PACED);
+-            battle_skip ^= 1;
+-            if (battle_skip) {
++            s_battle_speed_half ^= 1;
++            if (s_battle_speed_half) {
+                 ep.skip_pace = 1;
+                 return ep;
+             }
+         } else {
+-            battle_skip = 0;
++            s_battle_speed_half = 0;
+         }
+     }
+ 

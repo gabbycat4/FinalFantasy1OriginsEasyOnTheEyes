@@ -1,0 +1,22 @@
+format_version = 5
+id = "ff1.battle-speed"
+version = "1.0.0"
+name = "Battle Speed 2x"
+author = "FF1OriginsRecomp"
+description = "Battles run at twice the speed by themselves. The music keeps its own speed and pitch."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "battle-speed"
+name = "Battle Speed 2x"
+description = "Enabled by default. Battles run twice as fast, from the first picture to the end of the victory texts, but at normal speed while you choose commands, spells, items and targets; the music keeps its own speed and every sound keeps its pitch. Maps, towns, shops, menus and films are unchanged. Applies on the next launch."
+group = "Gameplay"
+default_enabled = true
+
+[[plugin]]
+feature = "battle-speed"
+id = "ff1.battle-speed"

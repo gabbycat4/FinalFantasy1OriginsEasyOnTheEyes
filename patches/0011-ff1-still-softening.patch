@@ -1,0 +1,148 @@
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-20 10:03:49.593000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-20 10:04:04.783000000 +0000
+@@ -10482,6 +10482,104 @@
+     return F;
+ }
+ 
++/* ---- FF1OriginsRecomp patch 0011: Still Softening -------------------------
++ * On a monitor that holds each picture, a scrolling map looks a little soft
++ * and turns razor sharp the moment it stops: a small flash at every start and
++ * stop. So while the map stands still every SCREEN pixel is blended a little
++ * with its neighbours (1-2-1 both ways), and this fades out as the map moves:
++ * none from 1 px a step on, changing by at most 0.06 a step. One last pass at
++ * the window's resolution, for the game's pictures and the in-between ones
++ * alike. The idea and the curve: Mystic Quest and Albert Odyssey (same author).
++ * PSX_FF1_STILL_SOFT=0..100 (% when still); PSX_FF1_STILL_SOFT_FIELD=1 leaves
++ * pictures without a map (battles, menus) sharp. */
++static const char *FF1_SOFT_FS =
++    "#version 330\n"
++    "uniform sampler2D u_src; uniform ivec2 u_size; uniform ivec2 u_org; uniform float u_amount;\n"
++    "in vec2 v_uv; out vec4 o;\n"
++    "void main(){\n"
++    "  ivec2 c = ivec2(gl_FragCoord.xy) - u_org;\n"
++    "  vec3 sum = vec3(0.0), mid = vec3(0.0);\n"
++    "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"
++    "    vec3 t = texelFetch(u_src, clamp(c + ivec2(x, y), ivec2(0), u_size - 1), 0).rgb;\n"
++    "    sum += t * float((2 - abs(x)) * (2 - abs(y)));\n"
++    "    if (x == 0 && y == 0) mid = t;\n"
++    "  }\n"
++    "  o = vec4(mix(mid, sum / 16.0, u_amount), 1.0); }\n";
++static GLuint s_ff1_soft_prog = 0;
++static GLint  s_ff1_soft_uSrc, s_ff1_soft_uSize, s_ff1_soft_uOrg, s_ff1_soft_uAmount, s_ff1_soft_uUv;
++static float  s_ff1_soft_full = -1.f, s_ff1_soft = 0.f, s_ff1_soft_want = 0.f;
++static int    s_ff1_soft_field = 0;
++static uint64_t s_ff1_soft_passes = 0;
++static float ff1_soft_full(void) {
++    if (s_ff1_soft_full < 0.f) {
++        const char *e = getenv("PSX_FF1_STILL_SOFT"), *f = getenv("PSX_FF1_STILL_SOFT_FIELD");
++        float v = (e && e[0]) ? (float)atof(e) / 100.f : 0.f;
++        s_ff1_soft_full = v < 0.f ? 0.f : v > 1.f ? 1.f : v;
++        const char *l = getenv("PSX_FF1_LAYERS");
++        if (!l || l[0] != '1') s_ff1_soft_full = 0.f;   /* without Smooth Motion no map movement is known */
++        s_ff1_soft_field = f && f[0] == '1';
++        s_ff1_soft = s_ff1_soft_full;
++        if (s_ff1_soft_full > 0.f)
++            fprintf(stdout, "psxrecomp: FF1 still softening: %.0f %% when still%s\n",
++                    (double)s_ff1_soft_full * 100.0, s_ff1_soft_field ? ", maps only" : "");
++    }
++    return s_ff1_soft_full;
++}
++/* Once per shown game picture, with its map movement: the new amount. */
++static void ff1_soft_step(const Ff1Frame *F) {
++    const float full = ff1_soft_full();
++    float speed = 0.f;
++    if (full <= 0.f) return;
++    const int map = F && F->n > 0 && F->cls[0] == 1;
++    if (map && F->has_phase) {
++        const int ax = F->px < 0 ? -F->px : F->px, ay = F->py < 0 ? -F->py : F->py;
++        speed = (float)(ax > ay ? ax : ay);
++        if (speed > 1.f) speed = 1.f;
++    }
++    if (!map && s_ff1_soft_field) speed = 1.f;
++    s_ff1_soft_want = full * (1.f - speed);
++    const float d = s_ff1_soft_want - s_ff1_soft;
++    s_ff1_soft += d > 0.06f ? 0.06f : d < -0.06f ? -0.06f : d;
++}
++/* The finished picture is in the window's rect (lx,ly,lw,lh): soften it. */
++static void ff1_soft_pass(float amount, int lx, int ly, int lw, int lh) {
++    if (amount <= 0.002f || s_ff1_soft_prog == (GLuint)-1) return;
++    if (!post_clip_rect(&lx, &ly, &lw, &lh, 8)) return;
++    if (!s_ff1_soft_prog) {
++        s_ff1_soft_prog = build_program(PRESENT_VS, FF1_SOFT_FS);
++        if (!s_ff1_soft_prog) {
++            s_ff1_soft_prog = (GLuint)-1;
++            fprintf(stdout, "psxrecomp: FF1 still softening: shader failed, off\n");
++            return;
++        }
++        s_ff1_soft_uSrc = p_glGetUniformLocation(s_ff1_soft_prog, "u_src");
++        s_ff1_soft_uSize = p_glGetUniformLocation(s_ff1_soft_prog, "u_size");
++        s_ff1_soft_uOrg = p_glGetUniformLocation(s_ff1_soft_prog, "u_org");
++        s_ff1_soft_uAmount = p_glGetUniformLocation(s_ff1_soft_prog, "u_amount");
++        s_ff1_soft_uUv = p_glGetUniformLocation(s_ff1_soft_prog, "u_uv_rect");
++    }
++    PfxGlState saved;
++    pfx_state_save(&saved);
++    glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST);
++    post_copy_bind(lw, lh);
++    post_copy_window(lx, ly, lw, lh);
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
++    glViewport(lx, ly, lw, lh);
++    p_glUseProgram(s_ff1_soft_prog);
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, s_post_copy_tex);
++    p_glUniform1i(s_ff1_soft_uSrc, 0);
++    p_glUniform2i(s_ff1_soft_uSize, lw, lh);
++    p_glUniform2i(s_ff1_soft_uOrg, lx, ly);
++    p_glUniform1f(s_ff1_soft_uAmount, amount);
++    post_fullscreen(s_ff1_soft_prog, s_ff1_soft_uUv);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    p_glBindVertexArray(0);
++    p_glUseProgram(0);
++    pfx_state_restore(&saved);
++    s_ff1_soft_passes++;
++}
++
+ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
+                               int force_4_3) {
+     /* The crop a pass applies (transaction_begin), taken on the emulation
+@@ -10506,7 +10604,7 @@
+     const int geometry=presentation_gpu_source(disp_x,disp_y,w,h,native_repeated,
+         geometry_crop,&geometry_fbo,&geometry_tex,&geometry_scale);
+     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
+-        !geometry &&
++        !geometry && s_ff1_soft == s_ff1_soft_want &&   /* patch 0011: let the fade end */
+         s_last_present_path == GL_PRES_VRAM &&
+         s_last_dx == disp_x && s_last_dy == disp_y &&
+         s_last_dw == w && s_last_dh == h &&
+@@ -10557,11 +10655,14 @@
+     /* FF1OriginsRecomp patch 0003: finalize this frame's layers; show frame
+      * N's three in-betweens (towards this frame N+1) before this frame. */
+     Ff1Frame *ff1_cur = NULL;
++    (void)ff1_soft_full();
++    const float ff1_soft0 = s_ff1_soft;   /* patch 0011 */
+     if (!geometry && !s_hiw && s_hr_fbo) {
+         Ff1Frame *ff1_prev = NULL;
+         int ff1_dx = 0, ff1_dy = 0;
+         s_ff1st.presents++;
+         ff1_cur = ff1_on_present(disp_x, disp_y, w, h, &ff1_prev, &ff1_dx, &ff1_dy);
++        ff1_soft_step(ff1_cur);
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+                 if (!ff1_compose(ff1_prev, (float)(ff1_dx * k) / 4.0f, (float)(ff1_dy * k) / 4.0f,
+@@ -10577,6 +10678,7 @@
+                 present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
+                                     lx, ly, lw, lh, 1, 1, ff1_prev->scale);
+                 pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
++                ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
+                 pt_set_next_phase(k, 4);
+                 gl_swap_with_osd();
+                 s_ff1st.inb++;
+@@ -10645,6 +10747,7 @@
+         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
+     }
+     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
++    ff1_soft_pass(s_ff1_soft, lx, ly, lw, lh);                  /* patch 0011 */
+     gpu_timeline_note(GTL_PRESENT, geometry?GTL_PATH_GEOMETRY:GTL_PATH_VRAM_FBO,
+                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
+     hold_capture_drawable();

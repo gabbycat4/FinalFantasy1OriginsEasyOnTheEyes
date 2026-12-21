@@ -1,0 +1,111 @@
+diff -ruN a/runtime/include/spu.h b/runtime/include/spu.h
+--- a/runtime/include/spu.h	2026-12-20 09:19:55.536000000 +0000
++++ b/runtime/include/spu.h	2026-12-20 09:19:55.561000000 +0000
+@@ -13,6 +13,11 @@
+  * register/DMA/CD-input access does this first; the host pump calls it, then
+  * drains the queue. */
+ void spu_catch_up(void);
++/* FF1OriginsRecomp patch 0009: the guest runs `speed` times as fast as the
++ * player's clock (1 = normal). The chip then makes one sample per 768 * speed
++ * guest cycles, so pitch and length of every sound stay as the player knows
++ * them. Samples owed at the old speed are rendered first. */
++void spu_set_guest_speed(uint32_t speed);
+ uint32_t spu_output_available(void);
+ uint32_t spu_output_pop(int16_t* out_stereo, uint32_t max_frames);
+ void spu_output_drop(uint32_t frames);   /* oldest first */
+diff -ruN a/runtime/src/main.cpp b/runtime/src/main.cpp
+--- a/runtime/src/main.cpp	2026-12-20 09:19:55.530000000 +0000
++++ b/runtime/src/main.cpp	2026-12-20 09:19:55.570000000 +0000
+@@ -1602,6 +1602,16 @@
+ /* Presentation is sped up this VBlank (manual fast-forward, turbo-through-
+  * loads, FMV auto-skip, TCP turbo). Render passes are refused meanwhile. */
+ static int           s_presentation_fast_forward = 0;
++/* FF1OriginsRecomp patch 0009, battle speed: the project's plugin asks for 2x
++ * while a battle runs. Unlike the manual fast-forward the sound goes on: the
++ * SPU follows the player's clock (spu_set_guest_speed) and the plugin calls
++ * the game's music routine only every 2nd time. A held fast-forward wins. */
++static int           s_battle_speed_wanted = 1;
++static int           s_battle_speed_active = 1;
++extern "C" void psx_host_request_battle_speed(int speed) {
++    s_battle_speed_wanted = speed == 2 ? 2 : 1;
++}
++extern "C" int psx_host_battle_speed_active(void) { return s_battle_speed_active; }
+ extern "C" int psx_presentation_fast_forward(void) {
+     return s_presentation_fast_forward;
+ }
+@@ -10841,6 +10851,12 @@
+             (kb_turbo || hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD,
+                                              g_hotkey_pad_fast_forward)));
+     }
++    /* Patch 0009: one decision per VBlank, before the audio pump. */
++    s_battle_speed_active = (s_battle_speed_wanted == 2 && !manual_turbo_requested &&
++                             !turbo_loads_active && !fmv_skip_active && !g_headless &&
++                             !psx_netplay_active() && !psx_selfcheck_resim_active() &&
++                             g_frame_period_ms > 0.0) ? 2 : 1;
++    spu_set_guest_speed((uint32_t)s_battle_speed_active);
+ 
+ #ifndef PSX_SDL_NO_AUDIO
+     /* Optional turbo host sink advances the canonical SPU on the exact guest
+@@ -10958,6 +10974,24 @@
+         }
+     }
+ 
++    /* Patch 0009: battle speed 2x. Two game steps per shown picture, each
++     * waiting half a period, so pictures still arrive every 16.7 ms. */
++    {
++        static int battle_skip = 0;
++        if (s_battle_speed_active == 2) {
++            manual_turbo_active = true;      /* paced here, not again below */
++            frame_pacer_wait(&s_frame_pacer, g_frame_period_ms / 2.0);
++            latency_ring_mark(LAT_PACED);
++            battle_skip ^= 1;
++            if (battle_skip) {
++                ep.skip_pace = 1;
++                return ep;
++            }
++        } else {
++            battle_skip = 0;
++        }
++    }
++
+     /* Turbo-through-loads (step 4, OPT-IN via game.toml [runtime]
+      * turbo_loads): while the game is loading — CD data stream active,
+      * XA/FMV excluded, post-BIOS-handoff only — skip wall-clock pacing and
+diff -ruN a/runtime/src/spu.c b/runtime/src/spu.c
+--- a/runtime/src/spu.c	2026-12-20 09:19:55.531000000 +0000
++++ b/runtime/src/spu.c	2026-12-20 09:19:55.562000000 +0000
+@@ -73,6 +73,7 @@
+ static int16_t  s_out[SPU_OUT_FRAMES * 2u];
+ static uint32_t s_out_head, s_out_count;
+ static uint64_t s_out_drops;
++static uint32_t s_cycles_per_sample = SPU_CYCLES_PER_SAMPLE; /* patch 0009 */
+ static uint64_t s_clock;            /* guest cycle the SPU state is current to */
+ static uint32_t s_clock_carry;      /* snapshot-restored phase, applied lazily */
+ static int      s_clock_valid;
+@@ -1591,10 +1592,10 @@
+         s_clock_valid = 1;
+     }
+     if (now < s_clock) { s_clock = now; return; }   /* guest clock rewound */
+-    uint64_t frames = (now - s_clock) / SPU_CYCLES_PER_SAMPLE;
++    uint64_t frames = (now - s_clock) / s_cycles_per_sample;
+     if (!frames || s_catching_up) return;
+     s_catching_up = 1;
+-    s_clock += frames * SPU_CYCLES_PER_SAMPLE;
++    s_clock += frames * s_cycles_per_sample;
+     const int keep = !(s_output_suppressed && s_output_suppressed());
+     static int16_t block[2048 * 2];
+     while (frames) {
+@@ -1606,6 +1607,13 @@
+     s_catching_up = 0;
+ }
+ 
++void spu_set_guest_speed(uint32_t speed) {
++    const uint32_t cycles = SPU_CYCLES_PER_SAMPLE * (speed >= 1u && speed <= 4u ? speed : 1u);
++    if (cycles == s_cycles_per_sample) return;
++    spu_catch_up();
++    s_cycles_per_sample = cycles;
++}
++
+ uint32_t spu_output_available(void) { return s_out_count; }
+ 
+ uint32_t spu_output_pop(int16_t *out_stereo, uint32_t max_frames) {

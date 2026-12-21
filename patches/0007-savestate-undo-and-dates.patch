@@ -1,0 +1,306 @@
+diff -ruN a/runtime/include/savestate.h b/runtime/include/savestate.h
+--- a/runtime/include/savestate.h	2026-12-20 08:53:52.839000000 +0000
++++ b/runtime/include/savestate.h	2026-12-20 08:53:52.863000000 +0000
+@@ -25,6 +25,9 @@
+ #define SAVESTATE_SLOTS 12
+ /* Independent quick-save file; the manual menu still has twelve slots. */
+ #define SAVESTATE_QUICK_SLOT SAVESTATE_SLOTS
++/* FF1OriginsRecomp patch 0007: the game as it was just before the last load.
++ * Written by savestate_poll only, after that load worked; loading it swaps. */
++#define SAVESTATE_UNDO_SLOT (SAVESTATE_SLOTS + 1)
+ #define SAVESTATE_THUMB_W 128
+ #define SAVESTATE_THUMB_H 96
+ 
+diff -ruN a/runtime/src/main.cpp b/runtime/src/main.cpp
+--- a/runtime/src/main.cpp	2026-12-20 08:53:52.835000000 +0000
++++ b/runtime/src/main.cpp	2026-12-20 08:53:52.872000000 +0000
+@@ -1108,7 +1108,9 @@
+         psx_savestate_menu_note_slots_changed();
+     if (is_load && ok)
+         savestate_input_guard_arm();
+-    if (slot == SAVESTATE_QUICK_SLOT) {
++    if (slot == SAVESTATE_UNDO_SLOT) {
++        snprintf(buf, sizeof(buf), "%s", ok ? "Last load undone" : "Undo failed");
++    } else if (slot == SAVESTATE_QUICK_SLOT) {
+         snprintf(buf, sizeof(buf), "%s", is_load
+                  ? (ok ? "Quick loaded" : "Quick load failed")
+                  : (ok ? "Quick saved" : "Quick save failed"));
+@@ -8804,9 +8806,9 @@
+ static void savestate_menu_move(int delta) {
+     savestate_menu_slot += delta;
+     while (savestate_menu_slot < 0)
+-        savestate_menu_slot += 12;
+-    while (savestate_menu_slot >= 12)
+-        savestate_menu_slot -= 12;
++        savestate_menu_slot += SAVESTATE_SLOTS + 1; /* + the undo row */
++    while (savestate_menu_slot > SAVESTATE_SLOTS)
++        savestate_menu_slot -= SAVESTATE_SLOTS + 1;
+     savestate_menu_sync_overlay();
+ }
+ 
+@@ -8823,6 +8825,8 @@
+         char msg[32];
+         if (slot == SAVESTATE_QUICK_SLOT)
+             snprintf(msg, sizeof(msg), "No quick save exists");
++        else if (slot == SAVESTATE_UNDO_SLOT)
++            snprintf(msg, sizeof(msg), "Nothing to undo yet");
+         else
+             snprintf(msg, sizeof(msg), "Slot %d is empty", slot + 1);
+         host_osd_push(msg, 1200);
+@@ -8847,7 +8851,13 @@
+ }
+ 
+ static void savestate_menu_submit(int save) {
+-    if (savestate_submit_slot(savestate_menu_slot, save) && savestate_menu_open) {
++    /* Row SAVESTATE_SLOTS is the undo row (patch 0007), never the quick slot. */
++    const int undo = savestate_menu_slot == SAVESTATE_SLOTS;
++    if (undo && (save || psx_netplay_active())) {
++        host_osd_push(save ? "Undo can only be loaded" : "No undo during netplay", 1500);
++        return;
++    }
++    if (savestate_submit_slot(undo ? SAVESTATE_UNDO_SLOT : savestate_menu_slot, save) && savestate_menu_open) {
+         savestate_menu_open = 0;
+         savestate_menu_sync_overlay();
+     }
+diff -ruN a/runtime/src/psx_savestate_menu.c b/runtime/src/psx_savestate_menu.c
+--- a/runtime/src/psx_savestate_menu.c	2026-12-20 08:53:52.825000000 +0000
++++ b/runtime/src/psx_savestate_menu.c	2026-12-20 08:53:52.864000000 +0000
+@@ -19,6 +19,9 @@
+ #define SSM_VISIBLE_ROWS 3
+ #define SSM_THUMB_W 136
+ #define SSM_THUMB_H 102
++/* Patch 0007: one more row after the slots, the undo of the last load. */
++#define SSM_ROWS (SAVESTATE_SLOTS + 1)
++#define SSM_ROW_SLOT(row) ((row) == SAVESTATE_SLOTS ? SAVESTATE_UNDO_SLOT : (row))
+ 
+ /* Public-domain 8x8 ASCII 32..90 subset from font8x8_basic. */
+ static const uint8_t FONT8[59][8] = {
+@@ -59,8 +62,8 @@
+ static int s_dirty = 1;
+ static char s_unavailable[96];
+ static uint32_t s_panel[SSM_W * SSM_H];
+-static uint32_t s_thumbs[SAVESTATE_SLOTS][SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
+-static int s_have_thumb[SAVESTATE_SLOTS];
++static uint32_t s_thumbs[SSM_ROWS][SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
++static int s_have_thumb[SSM_ROWS];
+ 
+ static void fill_rect(uint32_t *dst, int x0, int y0, int w, int h, uint32_t col)
+ {
+@@ -199,7 +202,7 @@
+     struct tm tmv;
+     if (!out || cap == 0) return;
+     if (!savestate_slot_mtime(slot, &mt64)) {
+-        snprintf(out, cap, "NEW SLOT");
++        snprintf(out, cap, slot == SAVESTATE_UNDO_SLOT ? "NOTHING TO UNDO" : "NEW SLOT");
+         return;
+     }
+     mt = (time_t)mt64;
+@@ -208,15 +211,20 @@
+ #else
+     localtime_r(&mt, &tmv);
+ #endif
+-    strftime(out, cap, "%Y-%m-%d %H:%M", &tmv);
++    {
++        static const char mon[12][4] = {"JAN","FEB","MAR","APR","MAY","JUN",
++                                        "JUL","AUG","SEP","OCT","NOV","DEC"};
++        snprintf(out, cap, "%s %d %02d:%02d", mon[tmv.tm_mon % 12],
++                 tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
++    }
+ }
+ 
+ static void refresh_thumbs(void)
+ {
+     int i;
+-    for (i = 0; i < SAVESTATE_SLOTS; i++) {
++    for (i = 0; i < SSM_ROWS; i++) {
+         s_have_thumb[i] =
+-            savestate_read_thumb(i, s_thumbs[i], SAVESTATE_THUMB_W,
++            savestate_read_thumb(SSM_ROW_SLOT(i), s_thumbs[i], SAVESTATE_THUMB_W,
+                                  SAVESTATE_THUMB_H);
+     }
+ }
+@@ -240,10 +248,10 @@
+     refresh_thumbs();
+     first = s_selected - 1;
+     if (first < 0) first = 0;
+-    if (first > SAVESTATE_SLOTS - SSM_VISIBLE_ROWS)
+-        first = SAVESTATE_SLOTS - SSM_VISIBLE_ROWS;
++    if (first > SSM_ROWS - SSM_VISIBLE_ROWS)
++        first = SSM_ROWS - SSM_VISIBLE_ROWS;
+     snprintf(buf, sizeof(buf), "%02d-%02d / %02d",
+-             first + 1, first + SSM_VISIBLE_ROWS, SAVESTATE_SLOTS);
++             first + 1, first + SSM_VISIBLE_ROWS, SSM_ROWS);
+     draw_text(s_panel, 24, 42, buf, 0xFF7F8796u, 1);
+ 
+     for (i = first; i < first + SSM_VISIBLE_ROWS; i++) {
+@@ -256,7 +264,10 @@
+         fill_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H, bg);
+         stroke_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H,
+                     sel ? 0xFFFFD24Du : 0xFF303746u);
+-        snprintf(buf, sizeof(buf), "SLOT %02d", i + 1);
++        if (i == SAVESTATE_SLOTS)
++            snprintf(buf, sizeof(buf), "UNDO");
++        else
++            snprintf(buf, sizeof(buf), "SLOT %02d", i + 1);
+         draw_text(s_panel, SSM_ROWS_X + 18, y + 18, buf, fg, 1);
+         if (s_have_thumb[i]) {
+             blit_thumb(s_panel, SSM_ROWS_X + 118, y + 3,
+@@ -266,15 +277,18 @@
+                       SSM_THUMB_W, SSM_THUMB_H, 0xFF242A35u);
+             stroke_rect(s_panel, SSM_ROWS_X + 118, y + 3,
+                         SSM_THUMB_W, SSM_THUMB_H, 0xFF3A4352u);
+-            draw_text(s_panel, SSM_ROWS_X + 169, y + 46, "NEW",
++            draw_text(s_panel, SSM_ROWS_X + 169, y + 46, i == SAVESTATE_SLOTS ? " - " : "NEW",
+                       0xFF707887u, 1);
+         }
+-        format_slot_status(i, buf, sizeof(buf));
++        format_slot_status(SSM_ROW_SLOT(i), buf, sizeof(buf));
+         draw_text(s_panel, SSM_ROWS_X + 278, y + 42, buf, sub, 1);
++        if (i == SAVESTATE_SLOTS)
++            draw_text(s_panel, SSM_ROWS_X + 278, y + 22,
++                      "THE GAME BEFORE THE LAST LOAD", sub, 1);
+         {
+             /* A state another disc of the set left here: loading it mounts
+              * that disc, so the row says which one. */
+-            const int disc = savestate_slot_disc(i);
++            const int disc = savestate_slot_disc(SSM_ROW_SLOT(i));
+             if (disc >= 1 && disc != savestate_disc_scope()) {
+                 snprintf(buf, sizeof(buf), "DISC %d", disc);
+                 draw_text(s_panel, SSM_ROWS_X + 278, y + 62, buf, sub, 1);
+@@ -303,7 +317,7 @@
+ void psx_savestate_menu_set_state(int open, int selected_slot)
+ {
+     if (selected_slot < 0) selected_slot = 0;
+-    if (selected_slot >= SAVESTATE_SLOTS) selected_slot = SAVESTATE_SLOTS - 1;
++    if (selected_slot >= SSM_ROWS) selected_slot = SSM_ROWS - 1;
+     if (s_open != (open ? 1 : 0) || s_selected != selected_slot)
+         s_dirty = 1;
+     s_open = open ? 1 : 0;
+diff -ruN a/runtime/src/savestate.c b/runtime/src/savestate.c
+--- a/runtime/src/savestate.c	2026-12-20 08:53:52.821000000 +0000
++++ b/runtime/src/savestate.c	2026-12-20 08:53:52.863000000 +0000
+@@ -565,7 +565,7 @@
+     if (!out || cap == 0) return 0;
+     out[0] = '\0';
+     if (!s_configured || !s_content_scope_valid) return 0;
+-    if (slot < 0 || slot > SAVESTATE_QUICK_SLOT) return 0;
++    if (slot < 0 || slot > SAVESTATE_UNDO_SLOT) return 0;
+     if (disc >= 1)
+         snprintf(disc_token, sizeof(disc_token), "_disc%d", disc);
+     else
+@@ -576,6 +576,10 @@
+         length = snprintf(out, cap, "%s%sstate_%08X%s%s_quick.%s",
+                  s_dir, (s_dir[0] ? "/" : ""), (unsigned)s_entry_pc,
+                  disc_token, s_content_token, extension);
++    else if (slot == SAVESTATE_UNDO_SLOT)
++        length = snprintf(out, cap, "%s%sstate_%08X%s%s_undo.%s",
++                 s_dir, (s_dir[0] ? "/" : ""), (unsigned)s_entry_pc,
++                 disc_token, s_content_token, extension);
+     else
+         length = snprintf(out, cap, "%s%sstate_%08X%s%s_slot%02d.%s",
+              s_dir, (s_dir[0] ? "/" : ""), (unsigned)s_entry_pc,
+@@ -707,14 +711,9 @@
+     return file_mtime(path, out_time);
+ }
+ 
+-int savestate_capture_thumb(int slot) {
+-    char path[600];
+-    FILE* f;
+-    SavestateThumbHeader hdr;
+-    uint32_t thumb[SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
++static void savestate_grab_thumb(uint32_t* thumb) {
+     GpuDisplayInfo di;
+     uint32_t dw, dh, x, y;
+-    if (!savestate_thumb_path(slot, path, sizeof(path))) return 0;
+     gpu_get_display_info(&di);
+     dw = di.width ? di.width : 320u;
+     dh = di.height ? di.height : 240u;
+@@ -727,6 +726,13 @@
+                 : (gpu_display_pixel_argb(&di, sx, sy) | 0xFF000000u);
+         }
+     }
++}
++
++static int savestate_write_thumb(int slot, const uint32_t* thumb) {
++    char path[600];
++    FILE* f;
++    SavestateThumbHeader hdr;
++    if (!savestate_thumb_path(slot, path, sizeof(path))) return 0;
+     hdr.magic[0] = 'P';
+     hdr.magic[1] = 'S';
+     hdr.magic[2] = 'T';
+@@ -746,6 +752,12 @@
+     return fclose(f) == 0;
+ }
+ 
++int savestate_capture_thumb(int slot) {
++    uint32_t thumb[SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
++    savestate_grab_thumb(thumb);
++    return savestate_write_thumb(slot, thumb);
++}
++
+ int savestate_read_thumb(int slot, uint32_t* out_argb, int out_w, int out_h) {
+     char path[600];
+     FILE* f;
+@@ -933,7 +945,7 @@
+         psx_frontend_on_savestate_refused(1, slot, "Save states are not available yet");
+         return 0;
+     }
+-    if (slot < 0 || slot > SAVESTATE_QUICK_SLOT) return 0;
++    if (slot < 0 || slot > SAVESTATE_UNDO_SLOT) return 0;
+     if (!psx_hle_scheduler_enabled()) {
+         /* LLE (host-fiber) mode: the restore longjmp target lives on the
+          * scheduler fiber; cross-fiber unwind is unsafe. HLE is the default. */
+@@ -1294,6 +1306,32 @@
+         const uint32_t pc = savestate_resolve_resume_pc(cpu, resume_pc);
+         if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
+         int slot = s_load_pending;
++        /* Undo (patch 0007): a user's load keeps the game as it is now. It
++         * needs the resume PC a save needs; wait up to half a second for one,
++         * then load without an undo rather than not at all. */
++        const int want_undo = !s_load_blob && !psx_netplay_active();
++        const int undo_pc_ok = savestate_resume_pc_ok(pc) &&
++            (resume_pc != 0u ||
++             (cpu->pc != 0u && ((cpu->pc ^ pc) & 0x1FFFFFFFu) == 0u));
++        static double s_undo_wait_t0;
++        if (want_undo && !undo_pc_ok) {
++            const double now = savestate_mono_ms();
++            if (s_undo_wait_t0 == 0.0) s_undo_wait_t0 = now;
++            if (now - s_undo_wait_t0 < 500.0) return;
++        }
++        s_undo_wait_t0 = 0.0;
++        uint8_t* undo = NULL;
++        size_t undo_len = 0;
++        static uint32_t s_undo_thumb[SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
++        if (want_undo && undo_pc_ok) {
++            CPUState snap = *cpu;
++            snap.pc = pc;
++            if (boot_state_save_buffer_raw(&snap, s_bios_checksum, s_entry_pc,
++                                           &undo, &undo_len))
++                savestate_grab_thumb(s_undo_thumb);
++            else
++                undo = NULL;
++        }
+         int loaded = 0;
+         const int quiet = s_load_blob_quiet && s_load_blob;
+ #if defined(PSX_HAS_RECOMP_NET)
+@@ -1402,6 +1440,19 @@
+                                  load_trace_source, cpu);
+ #endif
+         free(rollback);
++        /* Only after a load that worked, and after its file was read: so
++         * loading the undo file itself swaps the two. */
++        if (loaded && want_undo) {
++            const int kept = undo &&
++                savestate_write_slot(SAVESTATE_UNDO_SLOT, undo, undo_len);
++            if (kept) {
++                (void)savestate_write_thumb(SAVESTATE_UNDO_SLOT, s_undo_thumb);
++                psx_savestate_menu_note_slots_changed();
++            }
++            fprintf(stderr, "savestate: undo %s (%zu bytes)\n",
++                    kept ? "kept" : "NOT kept", undo_len);
++        }
++        free(undo);
+         if (!loaded) {
+             if (s_anchor_wait_load) {
+                 s_anchor_wait_load = 0;

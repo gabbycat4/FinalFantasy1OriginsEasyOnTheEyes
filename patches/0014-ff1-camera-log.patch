@@ -1,0 +1,27 @@
+diff -ruN a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-20 23:48:23.255000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-20 23:48:23.281000000 +0000
+@@ -10538,6 +10538,23 @@
+         if (why == 0 && F->cls[0] == 1) ff1_camera_step(F->px, F->py); else ff1_camera_cut();
+         F->cx = -s_ff1_cam_e[0]; F->cy = -s_ff1_cam_e[1];
+     }
++    {   /* patch 0014: PSX_FF1_CAMERA_LOG=file, one line per shown game picture */
++        static FILE *cl = NULL; static int cl_init = 0; static uint64_t t0 = 0;
++        if (!cl_init) {
++            cl_init = 1;
++            const char *e = getenv("PSX_FF1_CAMERA_LOG");
++            if (e && e[0] && (cl = fopen(e, "w")) != NULL) {
++                setvbuf(cl, NULL, _IOLBF, 0);
++                fprintf(cl, "ms,id,why,map_first,sure,move_x,move_y,lag_x,lag_y,speed_x,speed_y,layers,people,tint\n");
++                t0 = SDL_GetTicks();
++            }
++        }
++        if (cl)
++            fprintf(cl, "%llu,%llu,%d,%d,%d,%d,%d,%.2f,%.2f,%.3f,%.3f,%d,%d,%.2f\n",
++                    (unsigned long long)(SDL_GetTicks() - t0), (unsigned long long)F->id, why,
++                    F->cls[0], F->has_phase, F->px, F->py, (double)s_ff1_cam_e[0], (double)s_ff1_cam_e[1],
++                    (double)s_ff1_cam_v[0], (double)s_ff1_cam_v[1], F->n, F->npp, (double)F->ta);
++    }
+     switch (why) {
+     case 1: s_ff1st.nopair++;  return F;
+     case 2: s_ff1st.gap++;     return F;

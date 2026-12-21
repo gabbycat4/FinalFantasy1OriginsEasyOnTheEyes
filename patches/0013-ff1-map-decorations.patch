@@ -1,0 +1,18 @@
+diff -ruN a/runtime/src/gpu.c b/runtime/src/gpu.c
+--- a/runtime/src/gpu.c	2026-12-20 21:36:09.310000000 +0000
++++ b/runtime/src/gpu.c	2026-12-20 21:36:09.342000000 +0000
+@@ -7911,7 +7911,13 @@
+     /* patch 0012: 7Dh (the same 16x16 tile, drawn raw) is map too: in towns
+      * about 50 tiles sit on the map's grid and move with it (measured in
+      * gpudump-20261127-055956). Only 7Ch tiles vote. */
+-    const int cls = (op == 0x7C || op == 0x7D) ? 1 : 0;
++    /* patch 0013: textured rects of any size (GP0 64h-67h) drawn after map
++     * tiles and before any window or bar lie on the map and move with it:
++     * the church's window light (3 x 66h, semi-transparent, between the map
++     * and the people; read from a save state's drawing list, Dec 20). Battles
++     * and menus start without map tiles, so theirs stay fixed. */
++    const int deco = (op & 0xFC) == 0x64 && s_ff1l_ncur > 0 && !s_ff1l_over;
++    const int cls = (op == 0x7C || op == 0x7D || deco) ? 1 : 0;
+     if (cls) s_ff1l_over = 0;
+     if (op == 0x7C) {
+         s_ff1l_tiles++;
