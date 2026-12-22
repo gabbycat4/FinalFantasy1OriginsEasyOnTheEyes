@@ -1216,3 +1216,13 @@ QUESTION (user 05:45): battle and menu screens stretched to the full width (noth
   rim of its own); the battle scenery is ONE rect 0..256 x 0..156 (gpudump-20261127-173911), figures and windows are drawn after it. Full width = 240 * 8 =
   1920 exactly. Offered with previews: 1 bigger, same shape (1557 x 1080); 2 stretched (figures and letters 1.23 x wider than their shape); 3 battle only:
   scenery full width, figures in their own shape (effects, hit flashes and windows to be checked). Waiting for her choice.
+## BATTLES AND MENUS FILL THE SCREEN (Dec 22 ~06:20, Claude): patches/0044-ff1-battles-and-menus-full-screen.patch, src/ff1_comfort_menu.c, NOT BUILT
+- User: 'Please start' (stretched, with a row to compare). Share menu row 'Battles and menus': Original / Bigger / Stretched (default), also in the launcher
+  (Widescreen, option battles-menus). Only with Widescreen.
+- HOW: only the last step (present_vram_impl) changes: it shows 240 x 208 at (8,16) of the picture instead of 256 x 240. Bigger = 75:52 (1557 x 1080), Stretched
+  = the 16:9 rect (8.000 x 5.192 px per game dot at 1080p). In-betweens (start menu glide, battle start) use the same part.
+- WHICH pictures: the first thing drawn is the 256 x 156 scenery (battle) or the blue gradient (9,17)-(247,223) (camp menu, shops, new game menu): mark 16 per screen
+  buffer. One odd picture changes nothing; in a battle nothing but a map ends it. Films reset it. Log: 'FF1 full screen: ...', also what an odd picture starts with.
+- CHECKED: real gpu.c code over all recordings: 430 of 430 such pictures found, 0 map pictures. States 2-4 (battle, shop, camp menu) read from RAM: same first command.
+- WATCH: Items / Magic / Equipment / Status screens (assumed the same blue background, not recorded), spells that change the scenery, game over, battle start / end.
+- If the wide figures bother her: scenery wide, figures in their own shape (option 3 of the previews).

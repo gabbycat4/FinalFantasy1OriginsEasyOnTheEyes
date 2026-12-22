@@ -1,0 +1,154 @@
+--- a/runtime/src/gpu.c	2026-12-22 11:03:56.944000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 11:04:16.342000000 +0000
+@@ -8389,6 +8389,48 @@
+     first = 0;
+     if ((op & 0xFE) == 0x38 && gp0_cmd_buf[1] == 0x00110009u && gp0_cmd_buf[7] == 0x00DF00F7u) gr_ff1_layer_mark(12, 0, 0, 0, 0);
+ }
++/* patch 0044: battles and full-screen menus use only 240 x 208 of the picture, at (8,16); the rest is the game's own
++ * black rim, so the renderer can show just that part, bigger (mark 16: this buffer holds such a picture). Known by the
++ * first thing drawn: the battle's scenery, one 256 x 156 rect, or the menu's blue gradient (9,17)-(247,223).
++ * One odd picture changes nothing, and in a battle nothing but the map does. */
++static int s_ff1u_cls = 0;
++static void ff1full_note(uint8_t op) {
++    static int first = 0, buf = 0, miss = 0;
++    static unsigned long long changes = 0, odd = 0;
++    if (s_ff1ws_reg != 1) return;                    /* Widescreen only */
++    if (op == 0x02) {
++        if ((gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) {
++            first = 1; buf = (gp0_cmd_buf[1] >> 16 & 0x1FFu) >= 240u;
++            gr_ff1_layer_mark(16, s_ff1u_cls, buf, 0, 0);
++        }
++        return;
++    }
++    if (op >= 0xA0 && op <= 0xBF && s_ff1u_cls && (gp0_cmd_buf[1] & 0x3FFu) < 256u && (gp0_cmd_buf[1] >> 16 & 0x1FFu) < 480u) {
++        s_ff1u_cls = 0;                              /* a film writes into the picture itself */
++        gr_ff1_layer_mark(16, 0, 0, 0, 0); gr_ff1_layer_mark(16, 0, 1, 0, 0);
++        return;
++    }
++    if (!first || op < 0x20 || op > 0x7F) return;
++    first = 0;
++    const int battle = (op & 0xFC) == 0x64 && gp0_cmd_buf[3] == 0x009C0100u;
++    const int menu = (op & 0xFE) == 0x38 && gp0_cmd_buf[1] == 0x00110009u && gp0_cmd_buf[7] == 0x00DF00F7u;
++    int now = battle || menu;
++    if (now) miss = 0;
++    else if (s_ff1u_cls) {
++        const int map = op == 0x7C || op == 0x7D;
++        const int in_battle = psx_mod_read_word(0x800C4320u) == 0x27BDFFD8u && psx_mod_read_word(0x800E1FF8u) == 0x27BDFF90u &&
++                              psx_mod_read_word(0x800F46B4u) == 0x27BDFFE8u;      /* as src/ff1_battle_speed.c */
++        now = !map && (in_battle || ++miss < 2);
++        if (odd++ % 200 == 0)
++            fprintf(stdout, "psxrecomp: FF1 full screen: a picture starts with %02X %08X %08X (%s, %llu)\n", op, gp0_cmd_buf[1],
++                    gp0_cmd_buf[2], now ? "kept" : "ends", odd);
++    }
++    if (now == s_ff1u_cls) return;
++    s_ff1u_cls = now; miss = 0;
++    if (changes++ % 50 == 0)
++        fprintf(stdout, "psxrecomp: FF1 full screen: %s (%llu changes)\n", battle ? "battle" : menu ? "menu" : "no", changes);
++    gr_ff1_layer_mark(16, now, buf, 0, 0);
++}
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+     if (s_ff1ws_reg < 0) {
+@@ -8455,6 +8497,7 @@
+     ff1_wide_scene_note(opcode);
+     ff1b_note(opcode);                               /* patch 0036 */
+     ff1mn_note(opcode);                              /* patch 0039 */
++    ff1full_note(opcode);                            /* patch 0044 */
+     if (ff1_poison_skip(opcode)) return;
+     if (ff1_crit_skip(opcode)) return;
+     if (ff1_wide_bar_skip(opcode)) return;
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 11:03:56.946000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 11:03:56.984000000 +0000
+@@ -10527,6 +10527,16 @@
+ static int ff1_camera_on(void);
+ static void ff1_camera_cut(void);
+ static float s_ff1_soft_full, s_ff1_soft, s_ff1_soft_want, s_ff1_cam_cap, s_ff1a_acc;
++/* patch 0044: battles and full-screen menus without the game's black rim. 0 = as the game, 1 = bigger in the same shape,
++ * 2 = stretched over the whole wide picture. PSX_FF1_FULL at the start, mark 15 (c) from the in-game menu. */
++static int s_ff1u_mode = -1, s_ff1u_buf[2];
++static int ff1_full_mode(void) {
++    if (s_ff1u_mode < 0) {
++        const char *e = getenv("PSX_FF1_FULL");
++        s_ff1u_mode = e && e[0] >= '0' && e[0] <= '2' ? e[0] - '0' : 0;
++    }
++    return s_ff1u_mode;
++}
+ static void ff1_last_layer(Ff1Frame *F) {
+     if (F->n < FF1_MAX_LAYERS) {
+         const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : F->cur == 0 ? 0 : 1 - F->cls[F->n - 1];
+@@ -10538,7 +10548,8 @@
+ 
+ static void glb_ff1_layer_mark(int op, int a, int b, int c, int d) {
+     if (!s_ctx || !s_raster_ok || s_hiw || !s_hr_fbo) return;
+-    if (op == 15) {                                  /* COMFORT (patch 0042): a = still softening in %, b = soft camera 0/1; -1 = leave */
++    if (op == 15) {                                  /* COMFORT (patch 0042): a = still softening in %, b = soft camera 0/1, c = full screen 0..2 (0044); -1 = leave */
++        if (c >= 0 && c <= 2 && c != ff1_full_mode()) { s_ff1u_mode = c; s_force_present_remaining = 2; }
+         if (a >= 0) {
+             (void)ff1_soft_full();
+             s_ff1_soft_full = (float)a / 100.f;
+@@ -10554,6 +10565,7 @@
+         }
+         return;
+     }
++    if (op == 16) { s_ff1u_buf[b ? 1 : 0] = a; return; }   /* FULL (patch 0044) */
+     if (op == 0) {                                   /* BEGIN */
+         if (s_mnr_cur >= 0) { flush_flat_batch(); flush_tex_batch(); s_mnr_cur = -1; }   /* patch 0039 */
+         if (c <= 0 || d <= 0 || a < 0 || b < 0 || a + c > VRAM_W || b + d > VRAM_H) { s_ff1_draw = -1; return; }
+@@ -11847,6 +11859,12 @@
+         letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+     else
+         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
++    int vx = 0, vy = 0, vw = w, vh = h;              /* patch 0044: the part that is shown */
++    if (force_4_3 && !geometry && w == 256 && h == 240 && disp_x == 0 && ff1_full_mode() > 0 && s_ff1u_buf[disp_y >= 240]) {
++        vx = 8; vy = 16; vw = 240; vh = 208;
++        if (s_ff1u_mode == 2) letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
++        else letterbox_rect_aspect(ww, wh, 75, 52, &lx, &ly, &lw, &lh);     /* 240 x 208 of the 4:3 picture's pixels */
++    }
+     /* No short-band adjustment on the 15-bit FBO path: a game's native short
+      * display mode (e.g. 216/224-line menus) must fill the rect as before.
+      * The FMV band fix lives in the depth24/CPU present paths only. */
+@@ -11895,7 +11913,7 @@
+                     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+                 }
+                 present_bezel(ww, wh, lx, ly, lw, lh);
+-                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, vx, vy, vw, vh, linear,
+                                     lx, ly, lw, lh, 1, 1, hp->scale);
+                 pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
+                 ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
+@@ -11914,7 +11932,7 @@
+                     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+                 }
+                 present_bezel(ww, wh, lx, ly, lw, lh);
+-                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, vx, vy, vw, vh, linear,
+                                     lx, ly, lw, lh, 1, 1, ff1_cur->scale);
+                 pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
+                 ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
+@@ -11937,7 +11955,7 @@
+                     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+                 }
+                 present_bezel(ww, wh, lx, ly, lw, lh);
+-                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, vx, vy, vw, vh, linear,
+                                     lx, ly, lw, lh, 1, 1, ff1_prev->scale);
+                 pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
+                 ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
+@@ -12013,14 +12031,14 @@
+         if (ff1_env(&s_ff1l_show, "PSX_FF1_SHOW_MAP") && ff1_cur && ff1_cur->n > 0 && !geometry && src_tex == s_hr_tex)
+             ff1_show = ff1_cur;
+         if (ff1_show)
+-            present_target_quad(ff1_show->tex[0], (float)w, (float)h, 0, 0, w, h, linear,
++            present_target_quad(ff1_show->tex[0], (float)w, (float)h, vx, vy, vw, vh, linear,
+                                 lx, ly, lw, lh, 1, 1, ff1_show->scale);
+         else if (ff1_real_comp)
+-            present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++            present_target_quad(s_ff1_comp_tex, (float)w, (float)h, vx, vy, vw, vh, linear,
+                                 lx, ly, lw, lh, 1, 1, ff1_cur->scale);
+         else
+         present_target_quad(src_tex, tw, th,
+-                            src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
++                            src_x + vx, src_y + vy, vw, vh, linear, lx, ly, lw, lh, 1, 1, src_scale);
+         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
+     }
+     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);

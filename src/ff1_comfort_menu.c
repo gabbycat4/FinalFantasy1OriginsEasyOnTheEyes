@@ -54,12 +54,13 @@ static const uint8_t kFont[95][8] = {
     {0x07,0x0C,0x0C,0x38,0x0C,0x0C,0x07,0x00}, {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00},
 };
 
-enum { W = 320, H = 208 };
-enum { FEW, BATTLE, CAMERA, SOFTEN, STATES, ROWS };
+enum { W = 320, H = 227 };
+enum { FEW, BATTLE, FULL, CAMERA, SOFTEN, STATES, ROWS };
 typedef struct { const char *label; int n; const char *names[4]; int usual; const char *help; } Row;
 static const Row kRows[ROWS] = {
     { "Random battles", 4, { "Normal", "Half", "A third", "None" }, 0, "Walk 2 or 3 times as far between." },
     { "Battle speed", 2, { "Normal", "2x" }, 1, "Battles only. The music stays normal." },
+    { "Battles and menus", 3, { "Original", "Bigger", "Stretched" }, 2, "Their size in the wide picture." },
     { "Camera", 2, { "Instant", "Soft" }, 1, "Soft: starts and stops gently." },
     { "Still softening", 4, { "Off", "30 %", "40 %", "50 %" }, 2, "Softer while nothing moves." },
     { "Save states", 0, { 0 }, 0, "Your saves made in the game stay." },
@@ -73,6 +74,7 @@ static int s_primed = 0;
 static uint32_t s_px[W * H];
 
 static const char *idle(int row) {               /* why the row does nothing now; NULL: it does */
+    if (row == FULL) return psx_mod_feature_active("ff1.widescreen", "widescreen") ? NULL : "no Widescreen";
     if (row != CAMERA && row != SOFTEN) return NULL;
     if (!psx_mod_feature_active(kEyes, "smooth-motion")) return "no Smooth Motion";
     if (row == CAMERA && !psx_mod_feature_active(kEyes, "smooth-people")) return "no Smooth People";
@@ -82,6 +84,9 @@ static void look(void) {                         /* the switches as this game wa
     char v[16] = "";
     s_val[FEW] = ff1_random_battles_get();
     s_val[BATTLE] = ff1_battle_speed_get() == 2;
+    s_val[FULL] = 2;
+    if (psx_mod_option_value("ff1.widescreen", "widescreen", "battles-menus", v, sizeof v))
+        s_val[FULL] = v[0] == 'o' ? 0 : v[0] == 'b' ? 1 : 2;
     s_val[CAMERA] = psx_mod_feature_active(kEyes, "gentle-camera");
     s_val[SOFTEN] = 0;
     if (psx_mod_feature_active(kEyes, "still-softening")) {
@@ -100,7 +105,10 @@ static int keep(int row) {                       /* into the launcher's selectio
         ok = psx_mod_feature_enable("ff1.random-battles", "random-battles", v != 0);
         if (v) ok = psx_mod_feature_set_option("ff1.random-battles", "random-battles", "rate", rate[v]) && ok;
     } else if (row == BATTLE) ok = psx_mod_feature_enable("ff1.battle-speed", "battle-speed", v);
-    else if (row == CAMERA) ok = psx_mod_feature_enable(kEyes, "gentle-camera", v);
+    else if (row == FULL) {
+        static const char *const full[3] = { "original", "bigger", "stretched" };
+        ok = psx_mod_feature_set_option("ff1.widescreen", "widescreen", "battles-menus", full[v]);
+    } else if (row == CAMERA) ok = psx_mod_feature_enable(kEyes, "gentle-camera", v);
     else if (row == SOFTEN) {
         ok = psx_mod_feature_enable(kEyes, "still-softening", v != 0);
         if (v) ok = psx_mod_feature_set_option(kEyes, "still-softening", "strength", soft[v]) && ok;
@@ -110,8 +118,9 @@ static int keep(int row) {                       /* into the launcher's selectio
 static void apply(int row) {
     if (row == FEW) ff1_random_battles_set(s_val[FEW]);
     if (row == BATTLE) ff1_battle_speed_set(s_val[BATTLE] ? 2 : 1);
-    if (row == CAMERA) gr_ff1_layer_mark(15, -1, s_val[CAMERA], 0, 0);      /* patch 0042: to the renderer, in order */
-    if (row == SOFTEN) gr_ff1_layer_mark(15, kSoften[s_val[SOFTEN]], -1, 0, 0);
+    if (row == CAMERA) gr_ff1_layer_mark(15, -1, s_val[CAMERA], -1, 0);      /* patch 0042: to the renderer, in order */
+    if (row == SOFTEN) gr_ff1_layer_mark(15, kSoften[s_val[SOFTEN]], -1, -1, 0);
+    if (row == FULL) gr_ff1_layer_mark(15, -1, -1, s_val[FULL], 0);           /* patch 0044 */
 }
 
 static void fill(int x0, int y0, int w, int h, uint32_t c) {
@@ -143,10 +152,10 @@ static void draw(void) {
         else snprintf(v, sizeof v, sel ? "< %s >" : "  %s", kRows[i].names[s_val[i]]);
         text(158, y, v, why ? dim : !kRows[i].n || s_val[i] == kRows[i].usual ? usual : other, 1);
     }
-    text(14, 149, kRows[s_sel].help, txt, 1);
-    if (s_failed) text(14, 161, "Could not save: this time only.", 0xFFFF6B6Bu, 1);
-    text(14, 176, "Up/Down choose, Left/Right change", quiet, 1);
-    text(14, 189, "Circle, Share or Ctrl+M closes", quiet, 1);
+    text(14, 168, kRows[s_sel].help, txt, 1);
+    if (s_failed) text(14, 180, "Could not save: this time only.", 0xFFFF6B6Bu, 1);
+    text(14, 195, "Up/Down choose, Left/Right change", quiet, 1);
+    text(14, 208, "Circle, Share or Ctrl+M closes", quiet, 1);
     s_dirty = 0;
 }
 
@@ -199,7 +208,7 @@ static void tick(void) {                         /* once a game step */
     if (!s_have) { look(); fprintf(stdout, "psxrecomp: comfort menu: Share or Ctrl+M\n"); }
     ff1_battle_speed_tick();
     /* An instant camera is instant in the air too; the airship's own easing has no switch in the launcher. */
-    if (!s_val[CAMERA] && n++ % 300 == 0) gr_ff1_layer_mark(15, -1, 0, 0, 0);
+    if (!s_val[CAMERA] && n++ % 300 == 0) gr_ff1_layer_mark(15, -1, 0, -1, 0);
 }
 
 PSX_MOD_CONSTRUCTOR(ff1_register_comfort_menu) {
