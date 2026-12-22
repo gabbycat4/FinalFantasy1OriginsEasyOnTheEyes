@@ -1,0 +1,250 @@
+--- a/runtime/src/gpu.c	2026-12-22 08:44:37.210000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 08:44:37.213000000 +0000
+@@ -8313,6 +8313,35 @@
+  * >= 200 textured quads and no map tiles. PSX_FF1_WIDE_AIR=0 keeps it 4:3. */
+ static uint32_t s_ff1ws_quads = 0;
+ static int s_ff1ws_air = -1;
++/* patch 0036: Calm Battle Start (PSX_FF1_CALM_BATTLE=1). The game keeps the last picture as a texture (page 114h, CLUT
++ * 8008h) and draws it as 239 strips, 256 x 1, every second one sliding the other way, under a growing white
++ * rect (62h, +5 a step, 51 steps); then the white alone fades to black (17 steps) (gpudump-20261127-155045).
++ * A picture that starts with such a strip, or with the white rect right after such pictures, belongs to it:
++ * its step number goes to the backend (mark 11), which shows the last map picture standing still and fading
++ * instead. The game itself, its time and its sound are unchanged. */
++static int s_ff1b_cfg = -1, s_ff1b_first = 0, s_ff1b_n = 0, s_ff1b_this = 0;
++static unsigned long long s_ff1b_starts = 0;
++static void ff1b_note(uint8_t op) {
++    if (s_ff1b_cfg < 0) {
++        const char *e = getenv("PSX_FF1_CALM_BATTLE");
++        s_ff1b_cfg = e && e[0] == '1';
++    }
++    if (!s_ff1b_cfg) return;
++    if (op == 0x02) {
++        if ((gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) { s_ff1b_first = 1; s_ff1b_this = 0; }
++        return;
++    }
++    if (!s_ff1b_first || op < 0x20 || op > 0x7F) return;
++    s_ff1b_first = 0;                                /* the picture's first drawing command */
++    const int strip = (op & 0xFC) == 0x2C && gp0_cmd_buf[1] == 0x00EE0000u && gp0_cmd_buf[3] == 0x00EE0100u &&
++                      gp0_cmd_buf[5] == 0x00EF0000u && gp0_cmd_buf[7] == 0x00EF0100u;
++    const int white = s_ff1b_n > 0 && op == 0x62 && gp0_cmd_buf[1] == 0 && gp0_cmd_buf[2] == 0x00F00100u;
++    if (!strip && !white) { s_ff1b_n = 0; return; }
++    s_ff1b_this = 1;
++    if (++s_ff1b_n == 1 && s_ff1b_starts++ % 20 == 0)
++        fprintf(stdout, "psxrecomp: FF1 calm battle start: %llu\n", s_ff1b_starts);
++    gr_ff1_layer_mark(11, s_ff1b_n, 0, 0, 0);
++}
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+     if (s_ff1ws_reg < 0) {
+@@ -8333,6 +8362,8 @@
+     if (op != 0x02) return;
+     const uint32_t w = gp0_cmd_buf[2] & 0x3FFu, h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+     if (w < 256 || h < 240) return;
++    /* patch 0036: while the last map picture is held, its shape stays; 4:3 (the battle's) once all is black */
++    if (s_ff1b_this && s_ff1b_n < 60) { s_ff1ws_tiles = 0; s_ff1ws_quads = 0; s_ff1ws_logo = 0; s_ff1ws_run = 0; return; }
+     if (s_ff1ws_title < 0) {
+         const char *e = getenv("PSX_FF1_WIDE_TITLE");
+         s_ff1ws_title = !(e && e[0] == '0');
+@@ -8371,6 +8402,7 @@
+     ff1l_note_cmd(opcode);
+     if (opcode == 0x02 && (gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) ff1x_frame();   /* 0032 */
+     ff1_wide_scene_note(opcode);
++    ff1b_note(opcode);                               /* patch 0036 */
+     if (ff1_poison_skip(opcode)) return;
+     if (ff1_crit_skip(opcode)) return;
+     if (ff1_wide_bar_skip(opcode)) return;
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 08:44:37.212000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 08:44:37.215000000 +0000
+@@ -10247,9 +10247,15 @@
+     uint32_t acam, acam_prev;
+     int    tz; float tilt, zoom; uint32_t tcam;  /* patch 0033: the plane's tilt (degrees), zoom, camera */
+     int    a2; float ae[2];                      /* patch 0034: kept in the ground ring; game camera - shown */
++    int    bs;                                   /* patch 0036: step of the battle start (0 = none) */
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
++/* patch 0036 (Calm Battle Start): the held map picture, its settling camera and its light at the start and
++ * end of this step */
++static int      s_ff1b_hold = -1, s_ff1b_on = 0;
++static float    s_ff1b_c0[2], s_ff1b_c1[2], s_ff1b_d0 = 1.f, s_ff1b_d1 = 1.f, s_ff1_dim = 1.f;
++static GLint    s_ff1_uDim = -1;
+ static uint64_t s_ff1_ids = 0;
+ static int      s_ff1l_show = -1, s_ff1_inb = -1;
+ static GLuint   s_ff1_prog = 0, s_ff1_comp_tex = 0, s_ff1_comp_fbo = 0;
+@@ -10301,7 +10307,7 @@
+ static const char *FF1_COMP_FS =
+     "#version 330\n"
+     "in vec2 v_uv; out vec4 o;\n"
+-    "uniform sampler2D L0, L1, L2, L3, L4, L5;\n"
++    "uniform sampler2D L0, L1, L2, L3, L4, L5; uniform float u_dim;\n"   /* u_dim: patch 0036 */
+     "uniform int u_n; uniform ivec4 u_cls0; uniform ivec2 u_cls1; uniform vec2 u_shift;\n"
+     /* patch 0004: person rects (uv x0,y0,x1,y1) per layer and their shift (uv) */
+     "uniform int u_ns; uniform vec4 u_sr[32]; uniform vec4 u_sx[32];\n"
+@@ -10372,13 +10378,13 @@
+     "  if (u_edge.z > 0.0 && !inr(v_uv, u_edge)) {\n"
+     "    c = u_n > 5 ? textureLod(L5, v_uv, 0.0) : u_n > 4 ? textureLod(L4, v_uv, 0.0) : u_n > 3 ? textureLod(L3, v_uv, 0.0)\n"
+     "      : u_n > 2 ? textureLod(L2, v_uv, 0.0) : u_n > 1 ? textureLod(L1, v_uv, 0.0) : textureLod(L0, v_uv, 0.0);\n"
+-    "    o = c; return; }\n"
++    "    o = vec4(c.rgb * u_dim, c.a); return; }\n"
+     "  if (u_tint.y > 0.0) c.rgb = mix(c.rgb, (c.rgb + vec3(0.0, u_tint.x, 0.0)) * 0.5, u_tint.y);\n"
+     "  if ((u_fill.x > 0.5 || u_fill.y > 0.5) && !in01(v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0)))) {\n"
+     "    vec2 qn = v_uv - u_nsh, qh = v_uv - u_hsh;\n"
+     "    if (u_fill.x > 0.5 && in01(qn)) c = textureLod(LN, qn, 0.0);\n"
+     "    else if (u_fill.y > 0.5 && in01(qh)) c = textureLod(LH, qh, 0.0); }\n"
+-    "  o = c; }\n";
++    "  o = vec4(c.rgb * u_dim, c.a); }\n";
+ 
+ static int ff1_env(int *cache, const char *name) {
+     if (*cache < 0) { const char *e = getenv(name); *cache = (e && e[0] == '1') ? 1 : 0; }
+@@ -10481,7 +10487,7 @@
+         int idx = -1;
+         for (int k = 1; k <= FF1_FRAMES && idx < 0; k++) {
+             const int i = ((s_ff1_draw < 0 ? 0 : s_ff1_draw) + k) % FF1_FRAMES;
+-            if (i != s_ff1_last) idx = i;
++            if (i != s_ff1_last && i != s_ff1b_hold) idx = i;   /* patch 0036: the held picture stays */
+         }
+         Ff1Frame *F = &s_ff1f[idx];
+         F->x = a; F->y = b; F->w = c; F->h = d; F->scale = s_hr_scale;
+@@ -10490,6 +10496,7 @@
+         F->tint = 0; F->ta = 0.f; F->cx = F->cy = 0.f;
+         F->air = 0; F->an = 0; F->airpair = 0;           /* patch 0023 */
+         F->tz = 0; F->a2 = 0; F->ae[0] = F->ae[1] = 0.f; /* patch 0033, 0034 */
++        F->bs = 0;                                       /* patch 0036 */
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10516,6 +10523,8 @@
+         ff1_calm_step(b);                                /* patch 0033, 0034 */
+     } else if (op == 10) {                           /* TILT (patch 0033): tilt and zoom (20.12), camera */
+         F->tz = 1; F->tilt = (float)a / 4096.f; F->zoom = (float)b / 4096.f; F->tcam = (uint32_t)c;
++    } else if (op == 11) {                           /* BATTLE START (patch 0036): a = step */
++        F->bs = a;
+     } else if (op == 4) {                            /* TINT (patch 0005): poison flash, a = green */
+         F->tint = a > 0 ? a : 0;
+     } else if (op == 3) {                            /* PIECE (patch 0004): bbox a=(x0,y0) b=(x1,y1), c = CLUT */
+@@ -10887,6 +10896,7 @@
+             s_ff1_uHaze = p_glGetUniformLocation(s_ff1_prog, "u_haze");
+             s_ff1_uAirFill = p_glGetUniformLocation(s_ff1_prog, "u_airfill");
+             s_ff1_uAirG = p_glGetUniformLocation(s_ff1_prog, "u_airg");
++            s_ff1_uDim = p_glGetUniformLocation(s_ff1_prog, "u_dim");
+             s_ff1_uLG = p_glGetUniformLocation(s_ff1_prog, "LG");
+         }
+     }
+@@ -10929,6 +10939,7 @@
+     int cl[FF1_MAX_LAYERS] = { 0 };
+     for (int i = 0; i < P->n && i < FF1_MAX_LAYERS; i++) cl[i] = P->cls[i];
+     p_glUniform1i(s_ff1_uN, P->n);
++    p_glUniform1f(s_ff1_uDim, s_ff1_dim);            /* patch 0036 */
+     p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
+     p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
+     p_glUniform2f(s_ff1_uShift, sx / PW, sy / (float)P->h);
+@@ -11269,6 +11280,25 @@
+     Ff1Frame *P = (s_ff1_last >= 0 && s_ff1f[s_ff1_last].state == 2) ? &s_ff1f[s_ff1_last] : NULL;
+     if (P && P != F) P->state = 2;
+     s_ff1_last = (int)(F - s_ff1f);
++    /* patch 0036: a step of the battle start: the last map picture instead, standing still (its camera settles),
++     * 14 steps as it is, then 40 steps of an even fade to black; the game's own effect takes 68 */
++    s_ff1b_on = 0;
++    if (F->bs > 0) {
++        if (F->bs == 1) {
++            const int ok = P && P != F && P->n > 0 && P->cls[0] == 1 && !P->overflow && P->id + 2 >= F->id;
++            s_ff1b_hold = ok ? (int)(P - s_ff1f) : -1;
++            if (ok) { s_ff1b_c1[0] = P->cx; s_ff1b_c1[1] = P->cy; s_ff1b_d1 = 1.f; }
++        }
++        if (s_ff1b_hold >= 0) {
++            float x = ((float)F->bs - 14.f) / 40.f;
++            x = x < 0.f ? 0.f : x > 1.f ? 1.f : x;
++            s_ff1b_c0[0] = s_ff1b_c1[0]; s_ff1b_c0[1] = s_ff1b_c1[1]; s_ff1b_d0 = s_ff1b_d1;
++            if (ff1_camera_on()) { ff1_camera_step(0, 0); s_ff1b_c1[0] = -s_ff1_cam_e[0]; s_ff1b_c1[1] = -s_ff1_cam_e[1]; }
++            s_ff1b_d1 = 1.f - x * x * (3.f - 2.f * x);
++            s_ff1b_on = 1;
++            return F;
++        }
++    } else s_ff1b_hold = -1;
+     /* patch 0005: the poison tint rises over 3 steps and falls over 4 (the game
+      * flashes 4 on / 12 off); in-betweens interpolate it, so it fades at 240 Hz. */
+     if (F->tint) { s_ff1_tint_g = (float)F->tint; s_ff1_flashes++; }
+@@ -11385,6 +11415,16 @@
+     return F;
+ }
+ 
++/* patch 0036: the held picture, f of the way through this step */
++static int ff1_hold_compose(const Ff1Frame *hp, int wide, float f) {
++    const float x = s_ff1b_c0[0] + (s_ff1b_c1[0] - s_ff1b_c0[0]) * f, y = s_ff1b_c0[1] + (s_ff1b_c1[1] - s_ff1b_c0[1]) * f;
++    if (hp->scale != s_hr_scale) return 0;
++    s_ff1_dim = s_ff1b_d0 + (s_ff1b_d1 - s_ff1b_d0) * f;
++    const int ok = ff1_compose_w(hp, x, y, x, y, 0.f, ff1_people_on(), hp->ta, wide, NULL, 0.f, 0.f);
++    s_ff1_dim = 1.f;
++    return ok;
++}
++
+ /* ---- FF1OriginsRecomp patch 0011: Still Softening -------------------------
+  * On a monitor that holds each picture, a scrolling map looks a little soft
+  * and turns razor sharp the moment it stops: a small flash at every start and
+@@ -11576,6 +11616,26 @@
+         s_ff1st.presents++;
+         ff1_cur = ff1_on_present(disp_x, disp_y, w, h, &ff1_prev, &ff1_dx, &ff1_dy);
+         ff1_soft_step(ff1_cur);
++        if (s_ff1b_on) {                             /* patch 0036 */
++            Ff1Frame *hp = &s_ff1f[s_ff1b_hold];
++            for (int k = 1; k < 4 && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active(); k++) {
++                if (!ff1_hold_compose(hp, 0, (float)k / 4.0f)) break;
++                p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++                glDisable(GL_SCISSOR_TEST);
++                glViewport(0, 0, ww, wh);
++                if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
++                    glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
++                }
++                present_bezel(ww, wh, lx, ly, lw, lh);
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                                    lx, ly, lw, lh, 1, 1, hp->scale);
++                pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
++                ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
++                pt_set_next_phase(k, 4);
++                gl_swap_with_osd();
++                s_ff1st.inb++;
++            }
++        }
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+                 const float ex = ff1_prev->cx + (ff1_cur->cx - ff1_prev->cx) * (float)k / 4.0f;
+@@ -11636,6 +11696,10 @@
+      * shown composed with that trail, so every 4th picture matches the
+      * in-betweens around it. */
+     int ff1_real_comp = 0;
++    if (ff1_cur && s_ff1b_on && src_tex == s_hr_tex && !geometry && ff1_hold_compose(&s_ff1f[s_ff1b_hold], 0, 1.f)) {   /* patch 0036 */
++        s_ff1f[s_ff1b_hold].cx = s_ff1b_c1[0]; s_ff1f[s_ff1b_hold].cy = s_ff1b_c1[1];
++        ff1_real_comp = 1;
++    } else
+     if (ff1_cur && ff1_cur->state == 2 && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
+         ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry &&
+         ((ff1_cur->people_lag && ff1_people_on()) || ff1_cur->a2 || ff1_cur->ta > 0.f || ff1_cur->cx != 0.f || ff1_cur->cy != 0.f ||
+@@ -11931,6 +11995,28 @@
+     if (!cur) { s_ff1h_ok = 0; return NULL; }
+     s_ff1ws.frames++;
+     const float soft0 = s_ff1_soft_prev;
++    if (s_ff1b_on) {                                 /* patch 0036 */
++        Ff1Frame *hp = &s_ff1f[s_ff1b_hold];
++        if (ff1_frame_wide(hp, as)) {
++            for (int k = 1; k < 4 && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active(); k++) {
++                if (!ff1_hold_compose(hp, 1, (float)k / 4.0f)) break;
++                p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++                glDisable(GL_SCISSOR_TEST);
++                glViewport(0, 0, ww, wh);
++                if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
++                    glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
++                }
++                present_target_quad(s_ff1_comp_tex, (float)hp->ww, (float)hp->h, 0, 0, hp->ww, hp->h, linear,
++                                    lx, ly, lw, lh, 1, 1, hp->scale);
++                pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
++                ff1_soft_pass(soft0 + (s_ff1_soft - soft0) * (float)k / 4.0f, lx, ly, lw, lh);
++                pt_set_next_phase(k, 4);
++                gl_swap_with_osd();
++                s_ff1st.inb++; s_ff1ws.inb++;
++            }
++            if (ff1_hold_compose(hp, 1, 1.f)) { hp->cx = s_ff1b_c1[0]; hp->cy = s_ff1b_c1[1]; s_ff1ws.comp++; return hp; }
++        }
++    }
+     const int wide_cur = ff1_frame_wide(cur, as);
+     if (!wide_cur) s_ff1ws.notwide++;
+     if (prev && wide_cur && ff1_frame_wide(prev, as) &&

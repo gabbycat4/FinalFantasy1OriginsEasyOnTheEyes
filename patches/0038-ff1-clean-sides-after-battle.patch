@@ -1,0 +1,20 @@
+--- a/runtime/src/gpu.c	2026-12-22 09:17:04.755000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 09:17:04.758000000 +0000
+@@ -8397,6 +8397,7 @@
+     s_ff1ws_white = s_ff1ws_title && (gp0_cmd_buf[0] & 0xFFFFFFu) == 0xFFFFFFu;   /* this new picture */
+     if (s_ff1ws_white && !s_ff1ws_wide) {             /* the title's white: wide at once */
+         s_ff1ws_wide = 1; s_ff1ws_run = 0;
++        ws_clear_all_reveal_margins();               /* patch 0038 */
+         fprintf(stdout, "psxrecomp: FF1 widescreen: now wide (title, white fill) (%llu changes)\n", ++s_ff1ws_changes);
+         return;
+     }
+@@ -8404,6 +8405,9 @@
+     if (++s_ff1ws_run < 2) return;
+     s_ff1ws_run = 0;
+     s_ff1ws_wide = map;
++    /* patch 0038: the picture on screen now was drawn while 4:3, so its wide sides still hold the last WIDE picture
++     * (after a battle: the white of the battle start). It is shown wide until the new one is done: sides black. */
++    if (map) ws_clear_all_reveal_margins();
+     if (s_ff1ws_changes++ % 100 == 0 || title || air)
+         fprintf(stdout, "psxrecomp: FF1 widescreen: now %s (%llu changes)\n",
+                 title ? "wide (title)" : air ? "wide (airship)" : map ? "wide (map)" : "4:3", s_ff1ws_changes);

@@ -1109,3 +1109,25 @@ WATCH: producer waits again in run-a12 (0 -> 1199, 3.2 s total, queue high 15), 
   COUNTED: waits only in runs with a save state saved / loaded (wa3 1, wa4 2, a9 3) or battles at 2x (a12: 6 battles, 2 states); the two runs with neither
   (a10, a11) have 0. So: a state (a pause of the game) or 2x leaves too many pictures queued, and the queue never drains again.
   FIX IDEA: after such a pause drop / re-time the queued pictures once (present_thread.c display clock), check with PSX_PRESENT_LOG.
+CALM BATTLE START RESULT 1 (user 03:53, build-39, run-b1.log, battles.mp4): the fade works, but both side strips lose the grass (black with dots) the
+  moment the battle starts, the town and forest stay.
+- CAUSE (video frames 2438/2439 + code): the effect routine 0x800C5E9C (called from 0x800C6510) copies the screen (0,0 256x240) to (256,256) = over
+  the tile sheet of page 94h, then ONE more map picture is drawn with the ruined sheet, covered by the copy (2Ch 0..255 x 0..240, page 114h):
+  hidden in 4:3, not at the sides of the wide picture. My code held exactly that picture.
+- FIX: patches/0037-ff1-calm-battle-start-sides.patch (after 0036), NOT BUILT: from that copy (GP0 80h to 256,256, >= 240 x 224) on the picture BEFORE it is
+  held (mark 11 step -1; let go after 4 pictures if no strips come). Sequence test: map, map, wave copy (no), ruined -> held, strips 1 2 3, white 4, battle.
+- The routine has ONE caller, so random and boss battles on the map overlay should both take it. She will test Garland (new game).
+CALM BATTLE START RESULT 2 (user 04:13, build-40, run-b2.log): 'the way you enter battles is perfect, it's incredible'; Garland too. 0037 APPROVED.
+  Left: a fast white flash at the sides when a battle (also Garland) goes back to the map.
+
+## WHITE SIDES AFTER A BATTLE: patches/0038-ff1-clean-sides-after-battle.patch (after 0037, gpu.c only), NOT BUILT
+- The game itself has no white there: the battle closes with two black shutters (0x800C4C98, two gradients from top and bottom, ~96 steps), and the
+  rect the map fades with (0x801394D0) is the black kind (0x60000000 = subtract) in her state slot 10 (menu slot 11).
+- CAUSE (from the code, not seen in a recording): the scene turns wide after 2 map pictures, at the clear of the next one. The picture still on screen was
+  drawn while 4:3, so its wide sides hold the last WIDE picture. Since 0036 that is the battle start's white / grey (wide kept to step 60).
+- FIX: at every change from 4:3 to wide the sides of both screen buffers are cleared to black (ws_clear_all_reveal_margins).
+
+## TO DO: NEW GAME MENU SLIDES (user, Dec 22 04:13, Menuatstartofgame.mp4; same wish as FF2 Step 6g 'menus at 240')
+- MEASURED in the video (240 pictures a second): the right-hand boxes stand still for exactly 4 camera pictures (= one 60 Hz step), then jump 15.6
+  camera px = 8 game px; ~16 steps out, 16 back. The text on the left (class names) slides too, by less. So: 60 Hz jumps of 8 px = 480 px a second.
+- PLAN: 3 pictures in between (2 px each), as in FF2. NEEDS FIRST: a recording of the drawing commands of this menu (build-dev, gpudump).

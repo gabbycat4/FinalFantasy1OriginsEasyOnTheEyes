@@ -1,0 +1,49 @@
+--- a/runtime/src/gpu.c	2026-12-22 08:56:34.634000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 08:56:34.637000000 +0000
+@@ -8320,6 +8320,11 @@
+  * its step number goes to the backend (mark 11), which shows the last map picture standing still and fading
+  * instead. The game itself, its time and its sound are unchanged. */
+ static int s_ff1b_cfg = -1, s_ff1b_first = 0, s_ff1b_n = 0, s_ff1b_this = 0;
++/* patch 0037: the effect (0x800C5E9C) begins by copying the finished screen, 256 x 240, to (256,256): over the map's
++ * tile sheet (page 94h: grass, sea, coast). The map is then drawn ONCE more with the ruined sheet and covered by the
++ * copy, which is only 256 wide: in the wide picture the ruined map stood at both sides. So from the copy on the
++ * picture before it is held (mark 11, step -1), at most 4 pictures if no strips follow. */
++static int s_ff1b_cap = 0;
+ static unsigned long long s_ff1b_starts = 0;
+ static void ff1b_note(uint8_t op) {
+     if (s_ff1b_cfg < 0) {
+@@ -8331,12 +8336,20 @@
+         if ((gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) { s_ff1b_first = 1; s_ff1b_this = 0; }
+         return;
+     }
++    if (op >= 0x80 && op <= 0x9F && gp0_cmd_buf[2] == 0x01000100u && (gp0_cmd_buf[3] & 0x3FFu) >= 240u &&
++        (gp0_cmd_buf[3] >> 16 & 0x1FFu) >= 224u && (gp0_cmd_buf[1] & 0x3FFu) < 256u) { s_ff1b_cap = 1; return; }
+     if (!s_ff1b_first || op < 0x20 || op > 0x7F) return;
+     s_ff1b_first = 0;                                /* the picture's first drawing command */
+     const int strip = (op & 0xFC) == 0x2C && gp0_cmd_buf[1] == 0x00EE0000u && gp0_cmd_buf[3] == 0x00EE0100u &&
+                       gp0_cmd_buf[5] == 0x00EF0000u && gp0_cmd_buf[7] == 0x00EF0100u;
+     const int white = s_ff1b_n > 0 && op == 0x62 && gp0_cmd_buf[1] == 0 && gp0_cmd_buf[2] == 0x00F00100u;
+-    if (!strip && !white) { s_ff1b_n = 0; return; }
++    if (!strip && !white) {
++        s_ff1b_n = 0;
++        if (s_ff1b_cap > 0 && s_ff1b_cap <= 4) { s_ff1b_cap++; s_ff1b_this = 1; gr_ff1_layer_mark(11, -1, 0, 0, 0); }
++        else s_ff1b_cap = 0;
++        return;
++    }
++    s_ff1b_cap = 0;
+     s_ff1b_this = 1;
+     if (++s_ff1b_n == 1 && s_ff1b_starts++ % 20 == 0)
+         fprintf(stdout, "psxrecomp: FF1 calm battle start: %llu\n", s_ff1b_starts);
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 08:56:34.636000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 08:56:34.638000000 +0000
+@@ -11283,8 +11283,8 @@
+     /* patch 0036: a step of the battle start: the last map picture instead, standing still (its camera settles),
+      * 14 steps as it is, then 40 steps of an even fade to black; the game's own effect takes 68 */
+     s_ff1b_on = 0;
+-    if (F->bs > 0) {
+-        if (F->bs == 1) {
++    if (F->bs != 0) {
++        if (s_ff1b_hold < 0 && (F->bs == -1 || F->bs == 1)) {   /* patch 0037: -1 = the picture drawn after the copy */
+             const int ok = P && P != F && P->n > 0 && P->cls[0] == 1 && !P->overflow && P->id + 2 >= F->id;
+             s_ff1b_hold = ok ? (int)(P - s_ff1f) : -1;
+             if (ok) { s_ff1b_c1[0] = P->cx; s_ff1b_c1[1] = P->cy; s_ff1b_d1 = 1.f; }

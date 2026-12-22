@@ -72,6 +72,11 @@ static void ff1_hide_crit_activate(void) {
     fprintf(stdout, "psxrecomp: Hide Critical Hit Flash is on\n");
 }
 
+static void ff1_calm_battle_activate(void) {   /* patch 0036 */
+    ff1_default("PSX_FF1_CALM_BATTLE", "1");
+    fprintf(stdout, "psxrecomp: Calm Battle Start is on\n");
+}
+
 static void ff1_still_soft_activate(void) {
     ff1_default("PSX_FF1_STILL_SOFT", "40");
     fprintf(stdout, "psxrecomp: Still Softening is on\n");
@@ -112,4 +117,6 @@ PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {
                                              ff1_hide_poison_activate);
     (void)psx_mod_register_activation_plugin("ff1.hide-crit",
                                              ff1_hide_crit_activate);
+    (void)psx_mod_register_activation_plugin("ff1.calm-battle-start",
+                                             ff1_calm_battle_activate);
 }
