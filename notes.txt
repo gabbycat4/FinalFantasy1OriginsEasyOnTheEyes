@@ -812,3 +812,225 @@ A3e: patches/0026-ff1-airship-haze-strength.patch (after 0025), NOT BUILT: PSX_F
 A3e RESULT (user 00:21): haze 0 'easily the best' ('that white haze is very intense'); 'still some minor things going on with
   that airship' (not described yet). patches/0027-ff1-airship-no-haze-default.patch: default strength 0 (env still works:
   PSX_FF1_AIRSHIP_HAZE=game / 0..100). NOT BUILT.
+
+## AIRSHIP A5 (Dec 21 ~00:40, Claude, 4th v1.1 chat): WAVES MEASURED (no code changed)
+- 0027 is built (build-27.log, program 05:22 VM time).
+- Water animation (airdump-20261220-231145): every frame GP0 80h copies 128x32 from (384, y) to (256,256); y cycles
+  352 384 416 448 480 256 288 320, each held 16 game frames -> 8 pictures, 3.75 changes/s, loop 128 frames (2.1 s). Same while
+  hovering and flying: it does not depend on the movement (her 'runs separately').
+- Page 256,256 is 8 bpp (texpage 094), so a copy = 256x32 texels = 16x2 tiles. Decoded from vram-20261220-234916-vram_peek.png:
+  the 4 OPEN-SEA tiles (u 0..63, v 0..15 = the airship's sea uv 00/10/20/30) = the previous picture moved EXACTLY +2 texels
+  right, wrapping inside each 16x16 tile (100 % of pixels, all 8 steps). So the sea drifts 16 texels per 128 frames
+  = 1/8 texel per frame, shown as 2-texel jumps every 16 frames (up to ~9 screen px at the airship's bottom row on 1080p).
+- The other 28 tiles (coast/surf): their water part also drifts +2, the foam changes otherwise (not a shift).
+IDEA W (proposal): draw the 4 sea tiles with u - j/8 (j = frames since the copy source changed), wrapped mod 16 inside the tile
+  (the renderer already has a per-vertex texture window a_twin; needs a fractional u offset). Exact (picture j=16 == next copy),
+  60 Hz steps of 1/8 texel, also helps the world map on foot and the ship ('water animation rate'). Coast foam keeps stepping.
+W1 (00:45): patches/0028-ff1-sea-drift.patch (gpu_gl_renderer.c, after 0027), NOT BUILT.
+- glb_copy_rect counts the wave copy (384,256+32k)->(256,256) 128x32: j = copies of the same picture (0..15, held at 15 if
+  longer); 'known' only after a change in the game's order (+32, 480->256). Frame tick = the game's 2x1 copy at (0,0), which
+  towns, world map and airship all do once a frame (gpudumps 193530/193605/223709/airdump). Towns do NOT copy waves and
+  have other tiles on the same page spot (town 193317: 5 tiles at u0 v0): drift only while the wave copy ran this frame or the
+  last (tick) and no upload / copy / poke touched VRAM 256..383 x 256..287 since (glb_vram_transfer_in, glb_vram_write).
+- gpu_textured_triangle: prim on page 256,256 8 bpp, u inside one of tiles 0..3 (u range >= 8), v 0..16, no game window,
+  no hd texture / bank, no mask check -> u - j/8 and the vertex texture window mask 0x1E/0x1E, offset 2t/0 (u&15|16t, v&15).
+  The batch key stays the game's window (as [video] texture_window_batching: same picture, no extra draws).
+- World map on foot: sea = tile (0,0) of page 094 (249 of 251 sea rects), the same copy every frame, same 16-frame rhythm.
+  So this also covers walking and the ship ('water animation rate'). Coast tiles (surf) unchanged.
+- Log: 'FF1 sea drift: on' once, then every 3600 copies: copies, picture changes, sea prims drifted, tile sheet rewritten.
+  PSX_FF1_SEA_DRIFT=0 = off (A/B). gcc -fsyntax-only -Wall -Wextra with build-release's flags (+ SDL 3.2.28 headers): 35 warnings
+  before and after, none new; dry-run OK.
+- To watch: the sea on foot, ship, airship (waves should glide right slowly, no jumps); coast tiles next to open sea (their
+  surf still steps: a seam where drifting sea meets a stepping coast tile is possible); towns/caves/battles unchanged.
+
+## AIRSHIP A6 (Dec 21 ~00:55, Claude): flickering lines / rectangles over sea AND grass (user screenshots 00:46)
+- 0028 applied + built by her (05:41 VM time); 'FF1 sea drift' verdict not given yet (asked).
+- Her screenshot (sea, boxes): inside vs outside the boxes differ by only 1-5 levels of 255; boosted x12 (blur 31x9 minus the
+  row trend) the structure is thin horizontal lines at the ROW EDGES, strongest in the middle, plus a lighter column above the
+  airship. The game draws open sea as tile 0 only, one palette per row (airdump: clut rows 495..511 strictly per row) -> ours.
+- CAUSE (measured on vram-20261220-234916): un-hazing (c - f*haze)/(1-f) of the 5-bit palettes gives per-row different colours:
+  sea index 26 blue 169 141 149 151 136 136 146 144 139 146 141 145 140 141 144 (far -> near), rows 0-2 worst (x 1/(1-f) up to
+  5.2). Rows move half a row each step -> the lines flicker when flying up/down; same on grass (any colour).
+- Palette rows 509, 510, 511 are identical (f = 0) and 511 = the world map's own palette on foot (918 rects use 511).
+  Airship: only ground polygons use clut x 768 rows 495..510 (airship sprite 320/340, sky 768/304, shadow: others).
+A6 FIX: patches/0029-ff1-airship-plain-palette.patch (after 0028), NOT BUILT: with haze 0 (default) every textured POLYGON
+  8 bpp with clut (768, 495..510) is drawn with clut row 511; the 0024 un-hazing is switched off (s_ff1_air_fog = 0), so the
+  composer just slides clean pixels. PSX_FF1_AIRSHIP_HAZE=game or 1..100 = as before (game palettes). Log 'FF1 airship ground:
+  plain palette (no haze)' once; 'airship ground on the plain palette N' in the 'FF1 sea drift' line. gcc: no new warnings.
+  The lighter column above the airship: not explained yet; see if it survives 0029.
+A6 RESULT (user 00:54, ~/Projects/airshipalmostfixed.mp4, 240 fps phone, run-a6.log): 'so close'; whole screen great except
+  white (hazed-looking) tile cells in a column / cross above and below the airship, changing every game step.
+A7 CAUSE: airdump frames 1965/1966: 1-4 ground cells per row near the centre line have both sides vertical after rounding ->
+  gpu.c (as_rect: vx0==vx2, vx1==vx3, uv axis-aligned) sends them to gr_draw_textured_rect_scaled (size != texture) -> the
+  renderer's s_prim_rect = 1 -> 0029 skipped them -> drawn with the game's hazed rows. Two alternating patterns (column of 1 /
+  crosses of 3; 2 / 4), exactly the video. Towns DO use clut 768 rows 495..510 for their 7Ch tiles (gpudumps 193317/193333/
+  193437: 1224 per frame) -> rects in general must stay excluded; they go through glb_draw_textured_rect (16x16 exact).
+A7 FIX: patches/0030-ff1-airship-centre-cells.patch (after 0029), NOT BUILT: flag s_ff1_rect_scaled while
+  glb_draw_textured_rect_scaled draws; the 0029 swap takes polygons OR scaled rects. (ws squash paths that also call the scaled
+  rect for 7Ch only run with classic ws active, which FF1 does not use: ws configured 0.) Log adds '(as rects N)'.
+  gcc: no new warnings, dry-run OK.
+
+## AIRSHIP A8 (Dec 21 ~01:10): LANDING BUG = Half Speed v1
+- User 01:01: with 0030 built, could not land at the elf town (a proper spot) and, after landing near Corneria, could not board
+  the airship again. 01:04: with 'Airship: Half Speed' OFF both work -> v1 is the cause (renderer patches never touch RAM).
+- Mover read (build-dev/ram-ship-slot01.bin): the step counter *(*0x80083F1C) is +1 walking (0x800EDD70 area), (c+1)<<1 for the
+  ship / running (2 px, beq vehicle==1 or flags&1: 0x800EDD5C..88, same in all 4 directions), (c+1)<<3 airship (8 px).
+  Tile done at >= 15 (0x800EDE9C sltiu 15). Idle frames: counter >>= 1 (0x800EDD10), odd -> other code reading 0x80083D60/
+  3D5C tables (0x800EDC40). So counter VALUES matter: original airship 8, 72 -> 36 18 9 4 2 1 0; v1 4 8 12 16 -> 8 4 2 1 0.
+- airdump 2103-2105: pad released mid-tile, the airship still finishes the tile (moves are whole tiles) -> v1 also stopped on
+  the grid; the counter values are the difference.
+A8 FIX: src/ff1_airship_speed.c v2 (NOT BUILT): camera +-4 and the SHIP's counter formula (c+1)<<1 = 2 6 14 30 (done on the
+  4th step, decays 15 7 3 1 0: values the game makes when sailing/running). Per direction: camera word (as v1) + sll 3 -> sll 1;
+  the addiu stays the game's +1. v1 words found in RAM (e.g. from save states made with v1) are replaced too. Log 'half speed v2'.
+  gcc -fsyntax-only -Wall -Wextra clean. NOTE: with the switch OFF the plugin does nothing, so a save state made with v1 ON still
+  holds v1 code until the world map overlay is loaded again (enter/leave a town).
+A8 v2 RESULT (user 01:09-01:31): v2 still fails: can't land at the elf town (elftown.mp4: the view goes flat, the airship
+  sinks to its shadow over plain grass, then rises again = the game's 'cannot land here'), landed near Corneria but the parked
+  airship is drawn one tile right of you (or not at all), and the board button works on YOUR tile.
+STATES (her slots 7, 8, 9 = files slot06/07/08; RAM via tools/ff1_state_ram.py):
+  record table 0x800BDF90..9F: 94/95 = an older tile, 98/99 = camera tile byte (party), 9D/9E = AIRSHIP tile, 9F = vehicle.
+  ORIGINAL (Half Speed off, hovering, file slot08): camera tile (138,152), airship 9D/9E (146,159) = camera tile + (8,7);
+    tile bytes 0x80083E58/59 (145,159) and 94/95 (144,159) = the tiles before (flew right).
+  v2 (hovering, file slot06): camera tile (137,152) -> + (8,7) = (145,159), but airship record (146,159): ONE TILE AHEAD.
+  v2 landed (file slot07): boarding record 9D/9E = party tile (145,159), drawn airship at (146,159).
+  => the game advances its position records on its own schedule (per input/move, not from the camera); 4 camera steps per tile
+  vs the game's 2 desync them. Changing step size/count is not safe.
+DECISION PROPOSED: Half Speed v3 = the game's own 8 px steps, slowed by TIMING only (the world-map mover runs every other frame
+  while the airship cruises) so every record is the original's; renderer must then spread an 8 px step over 8 pictures (or the
+  gentle start/stop / air camera smooths the 8,0,8,0 pattern). Until then: Half Speed OFF (default OFF already).
+
+## AIRSHIP A4 WIDESCREEN, W-A1 (Dec 21 ~01:45, Claude): reading the ground's drawing (RAM of her slot 7 = file slot06, hovering)
+- Ground packets: RAM 0x8013AA64..0x8013E3E4 (airdump src), sky quad at 0x801E010C (240x33 at 8,8).
+- World renderer 0x800C8F80..0x800C9520: rows t0 = 0..16 (0x800C9518 slti 17), columns 27 (counter 26 at sp+68, 0x800C90AC,
+  bgez 0x800C9500). Flag *0x8016ECC4 != 0 (0x800C90C8) -> airship path 0x800C92B4: POLY_FT4 (len 9, code 2Ch at 0x800C9308 /
+  0x800C93D8 = the 2 layers), corners (x,y) from the CORNER TABLE 0x80139684: column-major, 84 B per column (21 slots), 4 B per
+  row; a cell uses slots (col,row), (col,row+1)? / (col+1,..) via sp+76/80/84 = +4, +84, +88. Palette per row 0x8013A010.
+  On foot the same loop draws 7Ch sprites at the table's x,y.
+- CELL TABLE 0x8013A040 is filled by 0x800C9B34..0x800C9CC8: 38 COLUMNS x 34 ROWS (a2 = 37, slti 34, row stride 76 B), starting
+  at camera tile x - 5, y - 1, wrapping at the map size (bytes 0x80084035 / 0x80083DF8). Ends 0x8013AA58, packets start 0x8013AA60.
+  The drawing loop walks it with stride 76 but draws only 27 columns -> the game ALREADY fetches 11 more columns than it draws.
+- Corner table: 28 corner columns x 84 = 2352 B, 0x80139684..0x80139FB4; only 92 B free before 0x8013A010. For 16:9 the top
+  rows need ~37 cells (top tile 9.26 px: 342 / 9.26) -> 38 corner columns = 3192 B -> must MOVE the corner table (or compute
+  the extra corners ourselves). Its only code reference by address: the drawing loop (0x800C905C, 0x800C9078); no other lui/addiu
+  or stored pointer reaches 0x80139684..0x80139FFF -> the filler uses a computed pointer: measure with 'writers' while flying.
+- Packet space per layer was 0xC9E0 B (W3 note); 37 x 17 x 40 B = 25160 B per layer: fits.
+W-A1b (01:41, writers-20261221-014052, build-dev flying): the corner table is written ONLY by 0x800C9ED0 (x) / 0x800C9EE0 (y),
+  ra 0x800C9DDC = routine 0x800C9D88 (called by the renderer at 0x800C8FC4). 952 writes = 476 corners per frame.
+  CORNER FORMULA (0x800C9D88..0x800C9F78): rows a2 = 0..s1-1 (s1 = 17, or 21 when *0x8016ECB8 >> 12 == 0); t4 = f(tilt) via
+  0x80025D30; t2 = 16*(a2 - 8) - (camY & 15); z = (-t2 * (t4 - t2*t4/384) >> 12) + (*0x8016ECBC >> 12); z <= 0 -> the row's
+  slots = 32767 (0x800C9F04 loop); else s = 0x100000 / z; x = 120 + ((16*col - 192 - (camX & 15)) * s >> 12),
+  y = 112 + (t2 * s >> 12); 29 corner columns (t1 = 28 .. 0, bgez 0x800C9EF4), stride 84, table = 0x801394E0 + 420 (+422 y)
+  (lui 0x8014 at 0x800C9E08 -> addiu -27424 at 0x800C9E8C and 0x800C9F10).
+  => widescreen = the game's own projection with more columns: start -192 -> about -272 (5 more left) and ~10 more columns;
+  drawing loop 27 -> 37 columns (0x800C90AC), cell table start camX/16 - 5 -> - 10 (0x800C9BCC) so the 38-wide table covers them.
+  Corner table then 39 x 84 = 3276 B > the 2352 B it has (0x80139FB4 .. 0x8013A010 only 92 B spare) -> MOVE it: addresses in
+  writer (0x800C9E8C, 0x800C9F10 base 0x801394E0) and drawing loop (0x800C905C 0x80139684, 0x800C9078 0x801396DC, plus the
+  +84 / +4 derived slots at 0x800C9064/0x800C906C).
+  Zero in all 6 RAM images (s6/s06/s07/s08 airship+foot, ship slot01, town slot00): 0x8008E3C7..0x8008FFA0 (7 KB),
+  0x800BEA26..0x800BFF68 (5 KB), 0x8018F8CD..0x80191914 (8 KB), 0x801F256B..0x801F8000 (stack side?); 4 x 33 KB at 0x8013F216..
+  = the tails of the packet buffers (NOT free: wider drawing fills them). Need: prove a candidate is never written while flying
+  (wtrace over many frames incl. take-off/landing/menu) before moving the table there.
+  Sky: quad 240x33 at (8,8) from packet 0x801E010C: builder not found yet.
+W-A1c (01:48, writers-20261221-014757, build-dev, 45 s: flying all ways, land, walk, menu, board, take off): frames 2591..5287,
+  0 writes in 0x8008E400, 0x800BEA40, 0x8018F8D0 (+0x1500 each). tools/ff1_measure.py writers got --frames N (report every frame of
+  the wait) and a per-range summary.
+  Static checks (RAM s06, s07, town slot00, ship slot01): block C (0x8018F8CD..) has 10 code refs + pointers -> no. Block A
+  (0x8008E3C7..) no code refs, but 36 'pointer' values in the ship image (a regular table at 0x801F2384..) -> doubtful. Block B
+  (0x800BEA26..0x800BFF68): no code refs, 0 pointers in all images, no offset from the state base 0x800BDE50 reaches it
+  (max offset used 0xFFE7 = negative).
+  CHOICE: the moved corner table goes to 0x800BEA40 (39 columns x 84 B = 3276 B, ends 0x800BF70C).
+W-A1d (01:55, Claude): SKY + DESIGN
+- SKY: built on the stack at the start of the world renderer 0x800C8ED0 when *0x8016ECC4 != 0 (airship), POLY_FT4 2Ch, tpage 1Ch
+  (VRAM 768,256, 4 bpp), clut 4C30h, u 0..255 / v 0..48; x 8 (0x800C8F64 addiu a1,zero,8 -> x0 and x2), x 248 (0x800C8F4C v0 ->
+  x1, 0x800C8F70 a1 -> x3), y 8 / 41 + (*0x80191920 >> 12) (take-off slide); then jal 0x80028390. Texture (vram-20261220-234916):
+  colour bands are ARCS (dome): the band edges sit ~20 texels lower in the middle than at u 0/255. Stretching u 0..255 over 344 px
+  (x -44..300) keeps the dome but wider/flatter (her call; option later: side quads with the edge column).
+- TOP ROW over 300 frames: left edge x -1..6, right 261..265, top cell 9.48..9.70 px -> 16:9 (-43..299) needs 5.17 more cells
+  left, 3.92 right (worst) -> 6 left + 5 right = 38 columns = exactly the cell table's 38 (no bigger cell table).
+- DESIGN W-A2 (game side, only while *0x8016ECC4 != 0 and native-wide, guarded by anchor words, all words switched in the same
+  VBlank so a frame is always consistent):
+  cell table start 0x800C9BCC addiu -5 -> -11; corner start 0x800C9E98 addiu t6,-192 -> -288; corner columns 0x800C9EA8 28 -> 38
+  (39 corners); off-screen fill 0x800C9F4C slti 34 -> 44; corner table -> 0x800BEA40 (writer lui 0x800C9E08 0x8014 -> 0x800C,
+  0x800C9E8C / 0x800C9F10 imm -> 0x800BEA40 - 420 - 0x800C0000; drawing 0x800C9058 lui + 0x800C905C imm -> 0x800BEA40,
+  0x800C9074 lui + 0x800C9078 imm -> 0x800BEA98); drawing columns 0x800C90AC 26 -> 37; sky x 8 -> -44 (0x800C8F64), 248 -> 300
+  (0x800C8F4C, 0x800C8F70). Packets: 38 x 17 x 40 B = 25840 B per layer < 0xC9E0. To check before writing: each lui register is
+  used only for these addresses; the rows' palette/cell reads use the same column index (cell table start shift is consistent).
+W-A2 STAGE 1 (02:05, Claude): src/ff1_widescreen.c, group s_air_sites (19 words) + s_air_sky_sites (3), NOT BUILT.
+- Applied only while the Widescreen switch is on (the plugin's package), the map overlay is loaded (anchors 0x800C9308/93D8 li 0x2C,
+  0x800C9D90 sp -32, 0x800C9C64 li a2 37, 0x800C8F20 li 0x4C30) AND the airship view is on (*0x8016ECC4 != 0: 2 hovering, 0 on
+  foot / town / ship in the saves); otherwise the game's words are put back (ff1w_restore). All 22 game words verified in 5 RAM
+  images (s06, s07, s08, town slot00, ship slot01).
+- Found while checking: the parked-vehicle drawing 0x800C9524..0x800C9830 (ship position 0x800BDF9B/9C) reads the corner table via
+  base 0x801394E0 (= table - 5 columns): moved too, columns + 6, visible range 27 -> 38.
+- The corner table really is 34 columns from 0x801394E0 (5 scratch columns, the writer's 'row behind the viewer' fill loop writes
+  there; stack pointer 0x80139FF8 = its end). New table 0x800BEC00 (base - 420 = 0x800BEA5C): every write 0x800BEA5C..0x800BF8CC,
+  inside the traced free block 0x800BEA40..0x800BFF40.
+- Sky words only with PSX_FF1_AIR_WIDE_SKY=1 (stage 2). PSX_FF1_AIR_WIDE=0 = airship as the game. Log 'airship ground 38 columns'.
+- Stage 1 test (Widescreen ON; airship scenes are still shown 4:3 by patch 0017): the airship must look and behave exactly as
+  before (extra cells off-screen): take-off, flying, landing, boarding, flying over the parked ship (drawn on the ground).
+W-A2 STAGE 1 RESULT (user 02:02, run-wa2.log): 'the map kinda goes crazy when I fly' (not described further). Stage 1 is
+  NOT safe: next chat starts with PSX_FF1_AIR_WIDE=0 as default or a gpudump/airdump while flying with it on to see what breaks.
+  Suspects to check first: (1) the drawing loop's other per-column pointers (sp+64 cell index, sp+88 palette row, s7/s6 packet
+  pointers) assume 27 columns somewhere else (e.g. packet regions per row, OT slot, 0x800C9500 loop end); (2) the corner writer
+  'z <= 0' path / 21-row mode; (3) the cell table rows: 38 columns read from start -11 may cross the map wrap differently;
+  (4) our renderer (patch 0023 ground run detection: >= 200 quads, row edges) seeing 1292 quads + cells far off-screen (x up to
+  ~600): run-wa2.log 'FF1 airship:' lines show pairs / no fit. Compare an airdump with PSX_FF1_AIR_WIDE=0 vs on.
+  LOG CLUE (run-wa2.log): the plugin switched on/off correctly (1 take-off, 1 landing), but the renderer counted only
+  'airship ground frames 1' (normally thousands): patch 0023's ground-run detection no longer recognises the wider ground (check
+  its limits: quads < 100 wide, first command of the frame, edge count <= 48 (F->an < 48), x range) -> no in-betweens and maybe
+  wrong layering = part of the craziness. Check this first.
+
+W-A2b (Dec 22, Claude, 5th v1.1 chat): 'MAP GOES CRAZY' CAUSE FOUND + FIXED (offline proof), NOT BUILT at writing.
+- CAUSE: in the air the corner writer 0x800C9D88 fills rows 0..16 only (s1 = 17; 21 only while tilt >> 12 == 0), but the drawing
+  loop reads row 17 too (lower edge of ground row 16). The game's own table still has row 17 from the last picture on foot (flat:
+  x = -72 + 16c, y 256; same in every hovering state). The MOVED table had zeros there -> 76 quads per picture with lower
+  corners (0,0). The first quad of the frame is one of them -> patch 0023's ground run never starts ('airship ground frames 1').
+  Earlier suspects (packet pointers, map wrap, 21-row mode) are not it.
+- FIX: src/ff1_widescreen.c ff1w_air_flat_rows(): rows 17..20 of the new table = x 16c - 168, y 112 + 16(r - 8), written at take-off
+  (and when row 17 is found zero).
+- PROOF: small R3000 emulator (Claude workspace) ran the game's renderer 0x800C8ED0 on the RAM of her states, game's words vs the
+  compiled plugin: every visible game cell present with the same place, uv and palette, 0 broken; stage 1 of Dec 21: 76 broken.
+  Only extra: 2 cells per layer at x -1..9 on the top rows, a gap the game hides under its 8 px bar.
+- For stage 2: 18 camera phases: top row reaches x -42 at worst, 16:9 needs -43 (right 299: ok) -> 1 px short on the top row.
+AIRSHIP HALF SPEED REMOVED (user, Dec 22). Source + package moved to _to_delete/airship-half-speed (v1 is in git, 113fb33);
+  CMakeLists.txt line and build-release/mods/state.toml entries out (the loader reports an error for a missing listed package).
+- FOUND: her states slot 1, 6, 7, 8 and the quick save (files 00, 05, 06, 07, quick) still held v1 / v2 code: loading one brought
+  the landing bug back with the switch OFF. ff1_world_map_dash.c now puts the game's words back every VBlank if found (log 'old
+  half-speed code in this save state'). The airship POSITION record inside such a state may still be one tile off; use slot 9 to test.
+CORRECTION to A8 (Dec 22): the 'airship record' 0x800BDF9D/9E is NOT live while flying. It is (146,159) in all five flying states, also in
+  slot 1 (view centre tile 174,225) and slot 6 (133,215) far away from it. So 'one tile ahead of the camera' was a coincidence of
+  flying near the boarding place; why Half Speed broke landing is not really known. Slot 8 (landed with v2) is the one state whose
+  parked airship may really be wrong. No need to follow this up: the option is gone.
+W-A2b RESULT (user 02:39, build-33, run-wa3.log): 'It worked': flew in every direction, landed and boarded a few times. Log:
+  airship ground frames 2113 of 2400, pairs 2112, no fit 0, not cruising 0. (producer waits 6 / 21.5 ms, all in the first 600 pictures,
+  not growing afterwards: watch.)
+W-A3 STAGE 2: AIRSHIP SHOWN WIDE (Dec 22 ~02:55, Claude). patches/0031-ff1-wide-airship.patch + src/ff1_widescreen.c, NOT BUILT.
+- Offline picture of slot 9 in 16:9 (game's renderer in the emulator + the state's VRAM): measurements/wide-airship/.
+- src/ff1_widescreen.c: corner rows 17 -> 18 (0x800C9DB0 li s1; replaces the flat fill of W-A2b: row 17 is now computed; its true y is
+  256 / 247 in the two row positions, the leftover was always 256 = bent bottom row, seen once the 8 px bar is gone). Sky on by
+  default: x -44..300, top y 0 (0x800C8F8C) instead of 8 (no black bar in wide). PSX_FF1_AIR_WIDE_SKY=0 = the game's sky.
+- 0031 gpu.c: scene predicate: >= 200 2Ch quads, no tiles, RAM word 0x800C90AC = 38 columns -> wide. PSX_FF1_WIDE_AIR=0 = 4:3.
+- 0031 renderer: airship slide also in the wide compose (centre x 120, x offsets in the wide width); where the slid ground leaves
+  its picture, the NEXT game picture slid back to the same moment fills in (u_airfill, AW rows 2..3). Rows that would come from above
+  the ground's top edge keep its first row (else a thin black line under the sky when flying up).
+- Tests (llvmpipe, real shader text + real ff1_air_rows, S = 4, 1368x960, 4 directions): full slide = next game picture within ~1 px
+  on 99.9-100 % of pixels; pixels without a source 5405..49189 -> 0 with the fill; dark px at the horizon 0. gcc: warnings 35 / 35.
+FOUND for 'best motion' (not changed yet):
+  (1) Still Softening stays at FULL strength while flying: ff1_soft_step takes the Gentle Camera's speed, and the camera is cut (0)
+      in the air. So 40 % softening lies over the moving ground. Quick A/B without a build: env PSX_FF1_STILL_SOFT=0.
+  (2) The game rounds every ground corner to whole pixels: the slide predicts them with 0.42 px rms / 1.3 px max error = a small
+      shimmer each game step. The formula is known (0x800C9D88), so exact sub-pixel corners are possible.
+W-A3 RESULT (user 02:49, build-34, run-wa4.log): wide airship 'looked amazing'. Log: wide in-betweens the whole flight, no fit 0.
+  WATCH: 'producer waits' 1 while flying, then 258 -> 598 (118 ms total, ~0.2 ms each) in the 1200 pictures AFTER landing (map on foot /
+  maybe battles); 'queue high' 15 of 16 (before Dec 22: 8-9, waits 0). Cause not known; not seen by her. Check the next logs.
+A9 (Dec 22 ~03:10, Claude): patches/0032-ff1-airship-exact-corners.patch (after 0031), NOT BUILT. Two things:
+- SOFTENING: ff1_soft_step used the Gentle Camera's speed, which is 0 in the air (camera cut) -> 40 % softening over the moving
+  ground all the time. Now the map's real speed for airship pairs: fades out in ~0.1 s, back when hovering.
+- EXACT CORNERS: the game cuts distance, scale and position to integers -> corners up to 1.93 game px (~9 screen px) off, different
+  every step. gpu.c repeats the formula exactly as the game (match) and in floats (draw): only corners equal to the game's integer
+  result are replaced. PSX_FF1_AIR_SUBPIXEL=0 = off. Log 'FF1 airship exact corners: ... left as the game's N' (should be 0 in wide).
+  CORRECTION of the notes' formula: z = (-t2 * (t4 - t2*t4/384) >> 12) + zoom (384, NOT 96: magic 0x2AAAAAAB >> 38); t4 = sine table
+  0x8007D868[tilt * 4096 / 360], tilt = *0x8016ECB8 >> 12 degrees (45 cruising), zoom = *0x8016ECBC >> 12 (319).
+  Test (compiled code on the RAM of slots 1, 6, 7, 9; 5 moves each; 7 take-off tilts): 100 % of corners match in wide; with the
+  game's 27 columns all but the leftover row 17. Slide of a picture vs the next real one: sideways 0.40 px rms -> 0.00, up/down
+  0.57 -> 0.10. Row edges go to the renderer exact too; the slide's centre is x 120 in 4:3 as well.

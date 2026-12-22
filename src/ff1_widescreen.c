@@ -29,6 +29,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef struct { uint32_t addr, orig, wide; } Ff1wSite;
 
@@ -63,6 +64,54 @@ static const Ff1wSite s_people_sites[] = {
     { 0x800DAEC0u, 0x24420010u, 0x24420040u },   /* addiu v0, v0, 16   -> 64   (x + 64)       */
     { 0x800DAF28u, 0x2C820118u, 0x2C820178u },   /* sltiu v0, a0, 280  -> 376                 */
     { 0x800DAF4Cu, 0x2482FFF8u, 0x2482FFC8u },   /* addiu v0, a0, -8   -> -56                 */
+};
+
+/* W-A2 (Dec 21): the AIRSHIP ground (notes 'W-A1'..'W-A1d'). The world renderer 0x800C8ED0 draws 27 of the
+ * 38 columns its cell table holds (builder 0x800C9B34, start camera tile - 5); the corners are computed every
+ * frame by 0x800C9D88 (the game's perspective formula) into a table of 29 columns x 84 B at 0x80139684 that has
+ * no room for more. Wide: 38 columns (6 more left, 5 right: the top row needs 5.2 / 3.9 at worst), the corner
+ * table moved to 0x800BEC00 (in block 0x800BEA40..0x800BFF40, proven free: no writes in 45 s of flying/landing/menus, no code or pointer reaches
+ * it), the parked-vehicle drawing (0x800C9524..) follows the table. Only while the airship view is on
+ * (*0x8016ECC4 != 0); the game's words are put back otherwise, so walking stays exactly the game's. */
+#define FF1W_AIR_TABLE 0x800BEC00u            /* new corner table: 39 columns x 84 B, plus the writer's
+                                               * 5 scratch columns before it: 0x800BEA5C..0x800BF8CC */
+static const Ff1wSite s_air_sites[] = {
+    /* cell table builder: first column camera tile - 5 -> - 11 */
+    { 0x800C9BCCu, 0x2442FFFBu, 0x2442FFF5u },   /* addiu v0, v0, -5    -> -11                 */
+    /* corner writer 0x800C9D88: base (table - 420), first column, 29 -> 39 columns, off-screen fill */
+    { 0x800C9E08u, 0x3C0D8014u, 0x3C0D800Cu },   /* lui t5, 0x8014      -> 0x800C              */
+    { 0x800C9E8Cu, 0x25A394E0u, 0x25A3EA5Cu },   /* addiu v1, t5, 0x801394E0 -> 0x800BEA5C     */
+    { 0x800C9F10u, 0x25A894E0u, 0x25A8EA5Cu },   /* addiu t0, t5, (same)                       */
+    { 0x800C9E98u, 0x25C2FF40u, 0x25C2FEE0u },   /* addiu v0, t6, -192  -> -288 (6 cells left) */
+    { 0x800C9EA8u, 0x2409001Cu, 0x24090026u },   /* addiu t1, zero, 28  -> 38                  */
+    { 0x800C9F4Cu, 0x29220022u, 0x2922002Cu },   /* slti v0, t1, 34     -> 44                  */
+    /* W-A2b (Dec 22): one corner row more, 17 -> 18. The drawing loop also reads row 17 (the lower edge of the last
+     * ground row), which the game never computes in the air: its own table holds a leftover of the last picture on
+     * foot, the moved one held zeros (76 torn quads: 'the map goes crazy'). Computed, the bottom row is also right
+     * where the game's 8 px bar used to hide its bent edge. */
+    { 0x800C9DB0u, 0x24110011u, 0x24110012u },   /* addiu s1, zero, 17  -> 18                  */
+    /* drawing loop: corner table, 27 -> 38 columns, row step of the cell table (+22 -> +0) */
+    { 0x800C9058u, 0x3C038014u, 0x3C03800Cu },   /* lui v1, 0x8014      -> 0x800C              */
+    { 0x800C905Cu, 0x24639684u, 0x2463EC00u },   /* addiu v1, 0x80139684 -> 0x800BEC00         */
+    { 0x800C9074u, 0x3C078014u, 0x3C07800Cu },   /* lui a3, 0x8014      -> 0x800C              */
+    { 0x800C9078u, 0x24E796DCu, 0x24E7EC58u },   /* addiu a3, 0x801396DC -> 0x800BEC58         */
+    { 0x800C90ACu, 0x2403001Au, 0x24030025u },   /* addiu v1, zero, 26  -> 37                  */
+    { 0x800C9514u, 0x24840016u, 0x24840000u },   /* addiu a0, a0, 22    -> 0                   */
+    /* parked vehicle on the ground: column (tile - camera tile) + 10 / + 11, visible if + 5 < 27 */
+    { 0x800C9584u, 0x2462000Au, 0x24620010u },   /* addiu v0, v1, 10    -> 16                  */
+    { 0x800C958Cu, 0x24620005u, 0x2462000Bu },   /* addiu v0, v1, 5     -> 11                  */
+    { 0x800C9590u, 0x2C42001Bu, 0x2C420026u },   /* sltiu v0, v0, 27    -> 38                  */
+    { 0x800C95C8u, 0x3C058014u, 0x3C05800Cu },   /* lui a1, 0x8014      -> 0x800C              */
+    { 0x800C95CCu, 0x24A594E0u, 0x24A5EA5Cu },   /* addiu a1, 0x801394E0 -> 0x800BEA5C         */
+    { 0x800C95D4u, 0x2463000Bu, 0x24630011u },   /* addiu v1, v1, 11    -> 17                  */
+};
+/* the sky strip (built at 0x800C8ED0): x 8..248 -> -44..300, and its top y 8 -> 0, because the wide picture has
+ * no black bar there (stage 2; PSX_FF1_AIR_WIDE_SKY=0 = the game's) */
+static const Ff1wSite s_air_sky_sites[] = {
+    { 0x800C8F64u, 0x24050008u, 0x2405FFD4u },   /* addiu a1, zero, 8   -> -44  (x0, x2)       */
+    { 0x800C8F4Cu, 0x240200F8u, 0x2402012Cu },   /* addiu v0, zero, 248 -> 300  (x1)           */
+    { 0x800C8F70u, 0x240500F8u, 0x2405012Cu },   /* addiu a1, zero, 248 -> 300  (x3)           */
+    { 0x800C8F8Cu, 0x24430008u, 0x24430000u },   /* addiu v1, v0, 8     -> 0    (y0, y1)       */
 };
 
 #define FF1W_N(a) ((int)(sizeof a / sizeof a[0]))
@@ -103,6 +152,56 @@ static int ff1w_apply(const Ff1wSite *sites, int n) {
 
 static unsigned long long s_people_applied = 0;
 
+/* W-A2: the world-map overlay is loaded (POLY_FT4 code 2Ch of the airship ground, both layers; the corner
+ * writer and cell builder entries; the sky's li 0x4C30 CLUT) */
+static int ff1w_air_code_present(void) {
+    return psx_mod_read_word(0x800C9308u) == 0x2402002Cu &&   /* li v0, 0x2C (layer 1)      */
+           psx_mod_read_word(0x800C93D8u) == 0x2402002Cu &&   /* li v0, 0x2C (layer 2)      */
+           psx_mod_read_word(0x800C9D90u) == 0x27BDFFE0u &&   /* corner writer: sp -32      */
+           psx_mod_read_word(0x800C9C64u) == 0x24060025u &&   /* builder: li a2, 37 (38 col)*/
+           psx_mod_read_word(0x800C8F20u) == 0x24034C30u;     /* sky CLUT 0x4C30            */
+}
+/* Puts the game's words back if every site holds the game's or our value; returns 1 if it wrote. */
+static int ff1w_restore(const Ff1wSite *sites, int n) {
+    int need = 0;
+    for (int i = 0; i < n; i++) {
+        const uint32_t w = psx_mod_read_word(sites[i].addr);
+        if (w == sites[i].wide) need = 1;
+        else if (w != sites[i].orig) return 0;
+    }
+    if (!need) return 0;
+    for (int i = 0; i < n; i++)
+        if (psx_mod_read_word(sites[i].addr) != sites[i].orig)
+            psx_mod_write_code_word(sites[i].addr, sites[i].orig);
+    return 1;
+}
+static int s_air_mode = -1;        /* PSX_FF1_AIR_WIDE=0 -> the airship stays as the game draws it */
+static int s_air_sky = -1;         /* PSX_FF1_AIR_WIDE_SKY=0 -> the sky as the game draws it       */
+static unsigned long long s_air_on = 0, s_air_off = 0;
+static void ff1w_airship(void) {
+    if (s_air_mode < 0) {
+        const char *e = getenv("PSX_FF1_AIR_WIDE"), *k = getenv("PSX_FF1_AIR_WIDE_SKY");
+        s_air_mode = !(e && e[0] == '0');
+        s_air_sky = !(k && k[0] == '0');
+        fprintf(stdout, "psxrecomp: FF1 widescreen: airship ground %s, sky %s\n",
+                s_air_mode ? "38 columns (PSX_FF1_AIR_WIDE=0 = off)" : "as the game",
+                s_air_sky ? "wide (PSX_FF1_AIR_WIDE_SKY=0 = off)" : "as the game");
+    }
+    if (!ff1w_air_code_present()) return;
+    const int air = s_air_mode && psx_mod_read_word(0x8016ECC4u) != 0;   /* the airship view */
+    if (air) {
+        int w = ff1w_apply(s_air_sites, FF1W_N(s_air_sites));
+        if (s_air_sky) w |= ff1w_apply(s_air_sky_sites, FF1W_N(s_air_sky_sites));
+        if (w && s_air_on++ % 50 == 0)
+            fprintf(stdout, "psxrecomp: FF1 widescreen: airship ground 38 columns (%llu take-offs)\n", s_air_on);
+    } else {
+        int w = ff1w_restore(s_air_sites, FF1W_N(s_air_sites));
+        w |= ff1w_restore(s_air_sky_sites, FF1W_N(s_air_sky_sites));
+        if (w && s_air_off++ % 50 == 0)
+            fprintf(stdout, "psxrecomp: FF1 widescreen: airship words back to the game's (%llu landings)\n", s_air_off);
+    }
+}
+
 static void ff1w_vblank(void) {
     if (ff1w_map_code_present() && ff1w_apply(s_map_sites, FF1W_N(s_map_sites)) &&
         s_applied++ % 50 == 0)
@@ -112,6 +211,7 @@ static void ff1w_vblank(void) {
         s_people_applied++ % 50 == 0)
         fprintf(stdout, "psxrecomp: FF1 widescreen: people shown 12 tiles either side (%llu loads)\n",
                 s_people_applied);
+    ff1w_airship();   /* W-A2 */
 }
 
 PSX_MOD_CONSTRUCTOR(ff1_register_widescreen) {

@@ -1,0 +1,136 @@
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-21 05:37:24.185000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-21 05:39:20.947000000 +0000
+@@ -4936,6 +4936,62 @@
+  * implementation for GL/VK/SW, see gpu_uv.h. */
+ #include "gpu_uv.h"
+ 
++/* patch 0028: FF1 SEA DRIFT. The world map's waves (VRAM 256,256 = the 8 bpp page 094) are 8 pictures, each
++ * held 16 game frames, copied every frame from (384, 256 + 32k) to (256,256); every picture = the one before
++ * moved +2 texels right, wrapping inside each 16x16 tile (measured Dec 21 2026, notes 'AIRSHIP A5'). The 4
++ * open-sea tiles (u 0..63, v 0..15) are drawn moved j/8 texel further (j = frames the picture has been held),
++ * wrapped inside the tile with the texture window: picture j = 16 is the game's next picture, so the 2-texel
++ * jump every 16 frames becomes 1/8 texel a frame. Only while the copy runs (frame tick = the game's 2x1 copy at
++ * 0,0, which every scene does once a frame) and nothing else has written the sea tiles since (towns load other
++ * tiles there). Coast tiles (surf) keep the game's steps. PSX_FF1_SEA_DRIFT=0 = off. */
++static int s_ff1_sea_on = -1;
++static int s_ff1_sea_sy = -1, s_ff1_sea_j = 0, s_ff1_sea_known = 0;
++static unsigned s_ff1_sea_tick = 0, s_ff1_sea_copy_tick = 0;
++static unsigned long long s_ff1_sea_copies, s_ff1_sea_changes, s_ff1_sea_prims, s_ff1_sea_lost;
++static int ff1_sea_enabled(void) {
++    if (s_ff1_sea_on < 0) {
++        const char *e = getenv("PSX_FF1_SEA_DRIFT");
++        s_ff1_sea_on = !(e && e[0] == '0');
++        fprintf(stderr, "FF1 sea drift: %s (PSX_FF1_SEA_DRIFT=0 = off)\n", s_ff1_sea_on ? "on" : "off");
++    }
++    return s_ff1_sea_on;
++}
++static void ff1_sea_note_write(int x, int y, int w, int h) {
++    if (s_ff1_sea_known && x < 384 && x + w > 256 && y < 288 && y + h > 256) {
++        s_ff1_sea_known = 0;
++        s_ff1_sea_lost++;
++    }
++}
++static void ff1_sea_note_copy(int sx, int sy, int dx, int dy, int w, int h) {
++    if (sx == 0 && sy == 0 && dx == 0 && dy == 0 && w == 2 && h == 1) { s_ff1_sea_tick++; return; }
++    if (sx == 384 && dx == 256 && dy == 256 && w == 128 && h == 32 && sy >= 256 && sy <= 480 && (sy & 31) == 0) {
++        s_ff1_sea_copies++;
++        if (sy == s_ff1_sea_sy) {
++            if (s_ff1_sea_j < 15) s_ff1_sea_j++;       /* held longer than 16: stay at 15/8 */
++        } else {
++            const int next = s_ff1_sea_sy == 480 ? 256 : s_ff1_sea_sy + 32;
++            s_ff1_sea_known = s_ff1_sea_sy >= 0 && sy == next;   /* a change in the game's own order */
++            if (s_ff1_sea_known) s_ff1_sea_changes++;
++            s_ff1_sea_sy = sy;
++            s_ff1_sea_j = 0;
++        }
++        s_ff1_sea_copy_tick = s_ff1_sea_tick;
++        if (s_ff1_sea_copies % 3600 == 0 && ff1_sea_enabled())
++            fprintf(stderr, "FF1 sea drift: copies %llu, picture changes %llu, sea prims drifted %llu, "
++                    "tile sheet rewritten %llu\n", s_ff1_sea_copies, s_ff1_sea_changes, s_ff1_sea_prims,
++                    s_ff1_sea_lost);
++        return;
++    }
++    ff1_sea_note_write(dx, dy, w, h);
++}
++/* texels to move the sea right for the picture drawn now (0 = the game's own) */
++static float ff1_sea_shift(void) {
++    if (!s_ff1_sea_known || s_ff1_sea_j <= 0) return 0.0f;
++    if (s_ff1_sea_tick - s_ff1_sea_copy_tick > 1u) return 0.0f;
++    if (!ff1_sea_enabled()) return 0.0f;
++    return (float)s_ff1_sea_j / 8.0f;
++}
++
+ /* Textured triangle. Always two passes split by the per-texel STP bit so the
+  * stencil (mask) write value is constant within each pass; the semi pass is
+  * also where PS1 blending applies. lim = uv sampling bounds (see
+@@ -4992,6 +5048,29 @@
+     }
+     mark_prim_dirty(xs, ys, 3, 1 /* textured */);
+ 
++    /* patch 0028: FF1 sea drift (see ff1_sea_note_copy): an open-sea tile of the wave page */
++    float ff1_du = 0.0f;
++    int ff1_tile = -1;
++    if (depth == 1 && base_x == 256 && base_y == 256 && !hd_tex && !s_selected_bank_tex &&
++        s_tw_mask_x == 0 && s_tw_mask_y == 0 && !s_mask_check) {
++        const float sh = ff1_sea_shift();
++        if (sh > 0.0f) {
++            int u0 = us[0], u1 = us[0], v0 = vs[0], v1 = vs[0];
++            for (int i = 1; i < 3; i++) {
++                if (us[i] < u0) u0 = us[i];
++                if (us[i] > u1) u1 = us[i];
++                if (vs[i] < v0) v0 = vs[i];
++                if (vs[i] > v1) v1 = vs[i];
++            }
++            const int t = u0 >= 0 ? u0 >> 4 : -1;
++            if (t >= 0 && t < 4 && u1 <= 16 * t + 16 && v0 >= 0 && v1 <= 16 && u1 - u0 >= 8) {
++                ff1_tile = t;
++                ff1_du = sh;
++                s_ff1_sea_prims++;
++            }
++        }
++    }
++
+     /* Append to the textured batch. Flush first if this prim's blend/mask/twin
+      * differ from the open batch, or the buffer is full. Under mask checking,
+      * retain filter boundaries for stencil visibility. Per-prim texture
+@@ -5045,11 +5124,15 @@
+         }
+         /* The prim's window, exact as a float (20 bits). */
+         float twin = (float)(twx | (twy << 5) | (tox << 10) | (toy << 15));
++        /* patch 0028: the sea tile's own window rides in its vertices only (wrap inside the tile:
++         * u & 15 | 16t, v & 15); the batch key stays the game's window, as texture-window batching does:
++         * the same picture, no extra draws (ff1_tile is never set while mask checking is on). */
++        if (ff1_tile >= 0) twin = (float)(0x1E | (0x1E << 5) | ((2 * ff1_tile) << 10));
+         float *vp = &s_tb[s_tb_n * TEXV];
+         for (int i = 0; i < 3; i++, vp += TEXV) {
+             vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+             vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+-            vp[2] = s_projected_uv_valid ? s_projected_u[i] : (float)us[i];
++            vp[2] = (s_projected_uv_valid ? s_projected_u[i] : (float)us[i]) - ff1_du;   /* - 0028 drift */
+             vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i];
+             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
+             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
+@@ -5580,6 +5663,7 @@
+     gpu_fill(x,y,w,h,c);
+ }
+ static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
++    ff1_sea_note_copy(sx, sy, dx, dy, w, h);   /* patch 0028 */
+     if (pass_refuse_write("copy", dx, dy, w, h)) return;
+     if (cpu_raster_required()) {
+         int faithful = native_draw_begin();
+@@ -5831,6 +5915,7 @@
+ }
+ 
+ static void glb_vram_write(int x,int y,uint16_t px){
++    ff1_sea_note_write(x & (VRAM_W-1), y & (VRAM_H-1), 1, 1);   /* patch 0028 */
+     if (pass_refuse_write("poke", x & (VRAM_W-1), y & (VRAM_H-1), 1, 1)) return;
+     depth24_upload_policy();
+     sw_vram_write(x,y,px);
+@@ -5839,6 +5924,7 @@
+ }
+ static uint16_t glb_vram_read(int x,int y){ depth24_upload_policy(); ensure_cpu(); return sw_vram_read(x,y); }
+ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
++    ff1_sea_note_write(x, y, w, h);   /* patch 0028 */
+     if (pass_refuse_write("upload", x, y, w, h)) return;
+     depth24_upload_policy();
+     sw_vram_transfer_in(x,y,w,h,d);

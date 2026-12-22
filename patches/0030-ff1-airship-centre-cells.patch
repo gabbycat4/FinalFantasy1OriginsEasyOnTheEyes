@@ -1,0 +1,57 @@
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-21 05:50:27.895000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-21 05:57:27.632000000 +0000
+@@ -4949,6 +4949,7 @@
+ static unsigned s_ff1_sea_tick = 0, s_ff1_sea_copy_tick = 0;
+ static unsigned long long s_ff1_sea_copies, s_ff1_sea_changes, s_ff1_sea_prims, s_ff1_sea_lost;
+ static unsigned long long s_ff1_air_clean_prims;   /* patch 0029 */
++static unsigned long long s_ff1_air_clean_rects;   /* patch 0030 */
+ static int ff1_sea_enabled(void) {
+     if (s_ff1_sea_on < 0) {
+         const char *e = getenv("PSX_FF1_SEA_DRIFT");
+@@ -4979,8 +4980,8 @@
+         s_ff1_sea_copy_tick = s_ff1_sea_tick;
+         if (s_ff1_sea_copies % 3600 == 0 && ff1_sea_enabled())
+             fprintf(stderr, "FF1 sea drift: copies %llu, picture changes %llu, sea prims drifted %llu, "
+-                    "tile sheet rewritten %llu, airship ground on the plain palette %llu\n", s_ff1_sea_copies,
+-                    s_ff1_sea_changes, s_ff1_sea_prims, s_ff1_sea_lost, s_ff1_air_clean_prims);
++                    "tile sheet rewritten %llu, airship ground on the plain palette %llu (as rects %llu)\n", s_ff1_sea_copies,
++                    s_ff1_sea_changes, s_ff1_sea_prims, s_ff1_sea_lost, s_ff1_air_clean_prims, s_ff1_air_clean_rects);
+         return;
+     }
+     ff1_sea_note_write(dx, dy, w, h);
+@@ -4993,6 +4994,11 @@
+  * polygons are now drawn with palette row 511 itself: exact colours, nothing to take off. Map tiles on foot are
+  * rectangles (and use 511 already): untouched. PSX_FF1_AIRSHIP_HAZE=game or 1..100 = as before. */
+ static int s_ff1_air_clean = -1;
++/* patch 0030: set while glb_draw_textured_rect_scaled draws. gpu.c sends an axis-aligned quad there when its
++ * size differs from its texture (an airship cell near the centre line, whose sides round to vertical: 1-4 cells
++ * per row, a column + cross under and over the airship, airdump 2C frames 1965/1966); a real 16x16 tile
++ * (towns use the same palette rows!) goes through glb_draw_textured_rect and stays as the game draws it. */
++static int s_ff1_rect_scaled = 0;
+ static int ff1_air_clean(void) {
+     if (s_ff1_air_clean < 0) {
+         const char *e = getenv("PSX_FF1_AIRSHIP_HAZE");
+@@ -5048,9 +5054,11 @@
+     int base_y = ((texpage >> 4) & 1) * 256;
+     int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
+     /* patch 0029: an airship ground polygon on a hazed row palette -> the plain palette 511 */
+-    if (depth == 1 && clut_x == 768 && clut_y >= 495 && clut_y <= 510 && !s_prim_rect && ff1_air_clean()) {
++    if (depth == 1 && clut_x == 768 && clut_y >= 495 && clut_y <= 510 && (!s_prim_rect || s_ff1_rect_scaled) &&
++        ff1_air_clean()) {
+         clut_y = 511;
+         s_ff1_air_clean_prims++;
++        if (s_prim_rect) s_ff1_air_clean_rects++;   /* patch 0030 */
+     }
+ 
+     flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
+@@ -5757,7 +5765,9 @@
+     if (native_required && !s_hd_native_authority)
+         sw_draw_textured_rect_scaled(x,y,w,h,u0,v0,u1,v1,cx,cy,tp);
+     if (s_raster_ok)
+-        { s_prim_rect = 1; gpu_textured_rect(x,y,w,h, u0,v0, u1,v1, cx,cy,tp, s_semi_en?s_semi_mode:-1); s_prim_rect = 0; }
++        { s_prim_rect = 1; s_ff1_rect_scaled = 1;   /* patch 0030 */
++          gpu_textured_rect(x,y,w,h, u0,v0, u1,v1, cx,cy,tp, s_semi_en?s_semi_mode:-1);
++          s_prim_rect = 0; s_ff1_rect_scaled = 0; }
+     if (native_required && s_hd_native_authority) {
+         int faithful = native_draw_begin();
+         sw_draw_textured_rect_scaled(x,y,w,h,u0,v0,u1,v1,cx,cy,tp);

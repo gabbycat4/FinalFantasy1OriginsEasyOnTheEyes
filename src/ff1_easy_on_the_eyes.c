@@ -85,8 +85,8 @@ static void ff1_gentle_camera_activate(void) {
 /* Widescreen 16:9 (test, v1.1 W2a): PSXRecomp's own native-wide renderer.
  * psx_mod_set_fixed_display_aspect is the mod-owned way to select it (main.cpp
  * clamps settings/game.toml to 4:3 otherwise). PSX_FF1_WIDE_SCENES=1 =
- * patch 0017: only pictures with map tiles are wide; battles, menus, films
- * and the airship stay 4:3. (Test: PSX_WS_FORCE_2D=1 makes everything wide.) */
+ * patch 0017: only pictures with map tiles are wide (and, patch 0031, the airship); battles, menus, films
+ * stay 4:3. (Test: PSX_WS_FORCE_2D=1 makes everything wide.) */
 static void ff1_widescreen_activate(void) {
     setenv("PSX_FF1_WIDE_SCENES", "1", 0);  /* patch 0017: wide on map pictures only */
     if (psx_mod_set_fixed_display_aspect(16u, 9u))

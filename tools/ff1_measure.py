@@ -742,9 +742,14 @@ def writers(args):
     d.cmd("wtrace_range", lo=f"0x{bufs[0] & 0x1FFFFFFF:08X}", hi=f"0x{(bufs[0] + size) & 0x1FFFFFFF:08X}")
     for b in bufs[1:]:
         d.cmd("wtrace_add", lo=f"0x{b & 0x1FFFFFFF:08X}", hi=f"0x{(b + size) & 0x1FFFFFFF:08X}")
-    print(f"Tracing writes to {', '.join(hex(b) for b in bufs)} (+{size:#x}). Stand still on the world map...")
+    f0 = newest_frame(d)
+    if args.frames > 1:
+        print(f"Tracing writes to {', '.join(hex(b) for b in bufs)} (+{size:#x}) for {args.wait:.0f} s: play now...")
+    else:
+        print(f"Tracing writes to {', '.join(hex(b) for b in bufs)} (+{size:#x}). Stand still on the world map...")
     time.sleep(args.wait)
     fr = newest_frame(d) - 2
+    flo = max(f0, fr - args.frames + 1) if args.frames > 1 else fr   # --frames: every frame since the start
     by = Counter()
     addrs = {}
     rows = Counter()
@@ -755,7 +760,7 @@ def writers(args):
         for k in range(slices):
             lo = (b + size * k // slices) & 0x1FFFFFFF
             hi = (b + size * (k + 1) // slices) & 0x1FFFFFFF
-            r = d.cmd("wtrace_dump", addr_lo=f"0x{lo:08X}", addr_hi=f"0x{hi:08X}", frame_lo=fr, frame_hi=fr, count=2048)
+            r = d.cmd("wtrace_dump", addr_lo=f"0x{lo:08X}", addr_hi=f"0x{hi:08X}", frame_lo=flo, frame_hi=fr, count=2048)
             es = r["entries"]
             if len(es) >= 2048:
                 full += 1
@@ -767,7 +772,11 @@ def writers(args):
     d.cmd("wtrace_range", lo="0x0", hi="0x0")
     report = []
     say = lambda s="": (print(s), report.append(s))
-    say(f"frame {fr}: {total} writes to the strip buffers ({full} slices hit the 2048 cap: counts are lower bounds)")
+    say(f"frames {flo}..{fr}: {total} writes to the traced ranges ({full} slices hit the 2048 cap: counts are lower bounds)")
+    for b in bufs:   # per range: how many writes, lowest / highest address
+        ins = [a for k in addrs for a in addrs[k] if (b & 0x1FFFFFFF) <= (a & 0x1FFFFFFF) < ((b + size) & 0x1FFFFFFF)]
+        say(f"  range {b:#x} (+{size:#x}): {len(ins)} distinct addresses written" +
+            (f", {min(ins):#x}..{max(ins):#x}" if ins else ""))
     say("writer pc / ra / func / width : writes, distinct addresses")
     for key, n in by.most_common(40):
         say(f"  pc {key[0]} ra {key[1]} func {key[2]} w{key[3]} : {n} writes, {len(addrs[key])} addresses")
@@ -1051,6 +1060,7 @@ def main():
     p.add_argument("--size", type=lambda s: int(s, 0), default=24 * 240 * 2)
     p.add_argument("--slices", type=int, default=48)
     p.add_argument("--wait", type=float, default=1.0)
+    p.add_argument("--frames", type=int, default=1, help="report every frame of the wait (e.g. 99999), not only the last")
     p.add_argument("--out-dir", default="measurements")
     p = sub.add_parser("findbuf")
     p.add_argument("--top", type=int, default=25)

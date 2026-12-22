@@ -119,3 +119,63 @@ OPEN, rest (her order earlier): Calm Battle Start, water animation rate, ship 't
 STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
  and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: finish the airship (minor things, gentle start/stop,
  then widescreen). One step at a time, measure before changing; I run the builds and git (fish). Every command with its full cd path."
+
+=====================================================================
+UPDATE Dec 21 2026, 00:45 (fourth v1.1 chat): AIRSHIP WAVES
+=====================================================================
+- 0027 was built (05:22 VM time) before this chat.
+- Measured (notes 'AIRSHIP A5'): the open sea = 8 pictures x 16 frames, each = the last moved +2 texels right inside the tile.
+- patch 0028 (sea drift, NOT BUILT at writing): the 4 open-sea tiles drawn j/8 texel further -> 1/8 texel a frame instead of
+  2 texels every 16 frames. World map, ship and airship. PSX_FF1_SEA_DRIFT=0 = off. Coast surf keeps its steps.
+NEXT: her verdict on 0028; then gentle start/stop: FIRST measure the room (the game draws only ~4 px past the left edge on the
+  airship's top rows; an eased view trails 6-15 world px) -> maybe together with A4 widescreen (own ground cells).
+GIT: add patches/0028-ff1-sea-drift.patch, notes.txt, HANDOFF.txt (plus the earlier list).
+- patch 0029 (airship ground drawn with the plain palette 511 when haze 0; 0024 un-hazing off): fixes the row-edge lines
+  that flickered over sea and grass (5-bit palette rounding x 1/(1-f)). NOT BUILT at writing. Open: lighter column above the
+  airship (check after 0029).
+- 0029 built + tested ('so close'); patch 0030: the centre cells that the framework draws as scaled rects get the plain
+  palette too (white cells above/below the airship). NOT BUILT at writing.
+- LANDING BUG: Half Speed v1 (counter 4/8/12/16) broke landing/boarding (confirmed by her: OK with it off).
+  src/ff1_airship_speed.c v2 = 4 px + the ship's counter (c+1)<<1. NOT BUILT at writing; test landing at the elf town +
+  boarding again, with Half Speed ON.
+- Half Speed v1 AND v2 break landing/boarding: the game's airship record (0x800BDF9D/9E) runs one tile ahead of the camera
+  with 4 px steps (notes A8). Keep Half Speed OFF. Proposed v3: original 8 px steps, mover every other frame (timing only) +
+  renderer spreading each step over 8 pictures. Needs: find the world-map mover's caller (code cave or per-frame gate).
+- AIRSHIP WIDE (W-A1 done): corners are computed by the game (0x800C9D88, a perspective formula); 16:9 = more columns of the
+  game's own formula + drawing loop 27 -> 37 + cell table start -5 -> -10 + MOVE the corner table (needs ~3.3 KB of proven-free
+  RAM). Notes 'W-A1b'. Next: prove a free block (multi-frame write trace), find the sky builder.
+- W-A2 stage 1 written (src/ff1_widescreen.c airship group: 38 columns, corner table moved to 0x800BEC00). Test in 4:3 first.
+
+=====================================================================
+UPDATE Dec 21 2026, 02:05 (fourth v1.1 chat, end): AIRSHIP
+=====================================================================
+DONE, built + tested by her: 0028 sea drift (waves glide), 0029 airship ground on the plain palette (no row lines), 0030 centre
+  cells (scaled rects) also plain: 'rest of the screen looks great'.
+HALF SPEED: v1 and v2 (src/ff1_airship_speed.c) BREAK landing/boarding (airship record 0x800BDF9D/9E one tile ahead of the
+  camera). Keep 'Airship: Half Speed' OFF (default OFF). Possible v3: original 8 px steps, mover every other frame (timing only)
+  + in-betweens over 8 pictures. Notes 'A8'.
+WIDE AIRSHIP: measured (notes W-A1..W-A1d): corners computed by 0x800C9D88, cell table 38 cols already fetched, corner table moved
+  to proven-free 0x800BEC00, sky x words found. Stage 1 code in src/ff1_widescreen.c (s_air_sites) -> her test: 'the map goes
+  crazy when I fly'. FIRST THING NEXT CHAT: run with env PSX_FF1_AIR_WIDE=0 to confirm it is this group, then an airdump with it
+  on (tools/ff1_measure.py airdump, build-dev rebuilt) and compare quads/corners; see the suspects in notes 'W-A2 STAGE 1 RESULT'.
+  Until fixed: start the game with env PSX_FF1_AIR_WIDE=0 (or Widescreen off) to fly normally.
+GIT (her): patches 0028-0030, src/ff1_airship_speed.c, src/ff1_widescreen.c, tools/ff1_measure.py (writers --frames), notes.txt,
+  HANDOFF.txt.
+STARTING PROMPT: "Read ~/Projects/FF1OriginsRecomp/HANDOFF.txt (end first), then notes.txt (end), ~/Projects/FF1Origins_v1.1_plan.txt
+ and ~/Projects/PS1_FF1Origins_lessons.txt. Ask for access to ~/Projects. Goal: fix the wide airship stage 1 ('map goes crazy'),
+ then wide airship, gentle start/stop. One step at a time, measure before changing; I run the builds and git (fish). Every
+ command with its full cd path."
+
+=====================================================================
+UPDATE Dec 22 2026 (fifth v1.1 chat): WIDE AIRSHIP STAGE 1 FIX + HALF SPEED REMOVED
+=====================================================================
+- 'Map goes crazy' cause: corner row 17 was never written in the moved table (notes 'W-A2b'). Fixed in src/ff1_widescreen.c,
+  proven offline on her states; NOT BUILT / not tested by her at writing.
+- 'Airship: Half Speed' removed for good (her wish). Old code inside save states is undone by src/ff1_world_map_dash.c.
+NEXT: her test (still 4:3: must look and land as the original; log 'airship ground frames' must count in the hundreds) -> stage 2
+  (sky words + airship scenes shown wide; top row is 1 px short on the left at worst) -> gentle start/stop -> best 240 Hz motion.
+- 02:39: stage 1 fix tested by her: works (flying, landing, boarding). Half Speed removal in the same build.
+- Stage 2 (airship shown 16:9 + wide sky) written: patches/0031-ff1-wide-airship.patch + src/ff1_widescreen.c (notes 'W-A3').
+  NOT BUILT at writing. After her verdict: softening off while flying, exact sub-pixel ground corners, gentle start/stop.
+- 02:49: wide airship tested by her: 'amazing'. Next written: patches/0032-ff1-airship-exact-corners.patch (exact ground corners +
+  softening really off while flying; notes 'A9'), NOT BUILT at writing. Then: gentle start/stop.

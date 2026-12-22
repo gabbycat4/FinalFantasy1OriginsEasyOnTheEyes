@@ -1,0 +1,154 @@
+--- a/runtime/src/gpu.c	2026-12-22 07:42:27.059000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 07:42:27.065000000 +0000
+@@ -8152,6 +8152,11 @@
+  * PSX_FF1_WIDE_TITLE=0 keeps it 4:3. */
+ static int s_ff1ws_logo = 0, s_ff1ws_title = -1, s_ff1ws_white = 0;
+ static unsigned long long s_ff1ws_changes = 0;
++/* patch 0031: the AIRSHIP is wide too, but only while the game itself draws the
++ * wide ground (src/ff1_widescreen.c: 38 columns, the word 0x800C90AC in RAM).
++ * >= 200 textured quads and no map tiles. PSX_FF1_WIDE_AIR=0 keeps it 4:3. */
++static uint32_t s_ff1ws_quads = 0;
++static int s_ff1ws_air = -1;
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+     if (s_ff1ws_reg < 0) {
+@@ -8164,6 +8169,7 @@
+     }
+     if (!s_ff1ws_reg) return;
+     if (op == 0x7C || op == 0x7D) { s_ff1ws_tiles++; return; }
++    if ((op & 0xFC) == 0x2C) { s_ff1ws_quads++; return; }        /* patch 0031 */
+     if ((op & 0xFC) == 0x64) {                       /* patch 0021: the title's logo */
+         if (gp0_cmd_buf[1] == 0x0025000Fu && gp0_cmd_buf[3] == 0x005F00E3u) s_ff1ws_logo = 1;
+         return;
+@@ -8177,8 +8183,16 @@
+         fprintf(stdout, "psxrecomp: FF1 widescreen: title screen %s\n", s_ff1ws_title ? "wide" : "4:3");
+     }
+     const int title = s_ff1ws_title && (s_ff1ws_logo || s_ff1ws_white) && s_ff1ws_tiles == 0;
+-    const int map = s_ff1ws_tiles >= 64 || title;
++    if (s_ff1ws_air < 0) {                            /* patch 0031 */
++        const char *e = getenv("PSX_FF1_WIDE_AIR");
++        s_ff1ws_air = !(e && e[0] == '0');
++        fprintf(stdout, "psxrecomp: FF1 widescreen: airship %s\n", s_ff1ws_air ? "wide" : "4:3");
++    }
++    const int air = s_ff1ws_air && s_ff1ws_tiles == 0 && s_ff1ws_quads >= 200 &&
++                    psx_mod_read_word(0x800C90ACu) == 0x24030025u;
++    const int map = s_ff1ws_tiles >= 64 || title || air;
+     s_ff1ws_tiles = 0;
++    s_ff1ws_quads = 0;
+     s_ff1ws_logo = 0;
+     s_ff1ws_white = s_ff1ws_title && (gp0_cmd_buf[0] & 0xFFFFFFu) == 0xFFFFFFu;   /* this new picture */
+     if (s_ff1ws_white && !s_ff1ws_wide) {             /* the title's white: wide at once */
+@@ -8190,9 +8204,9 @@
+     if (++s_ff1ws_run < 2) return;
+     s_ff1ws_run = 0;
+     s_ff1ws_wide = map;
+-    if (s_ff1ws_changes++ % 100 == 0 || title)
++    if (s_ff1ws_changes++ % 100 == 0 || title || air)
+         fprintf(stdout, "psxrecomp: FF1 widescreen: now %s (%llu changes)\n",
+-                title ? "wide (title)" : map ? "wide (map)" : "4:3", s_ff1ws_changes);
++                title ? "wide (title)" : air ? "wide (airship)" : map ? "wide (map)" : "4:3", s_ff1ws_changes);
+ }
+ static void gp0_execute_command(void) {
+     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 07:42:27.062000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 07:44:02.406000000 +0000
+@@ -10207,6 +10207,7 @@
+ static GLint    s_ff1_uLN, s_ff1_uLH, s_ff1_uFill, s_ff1_uNsh, s_ff1_uHsh; /* patch 0019 */
+ static GLint    s_ff1_uAir, s_ff1_uAirN, s_ff1_uAW;                     /* patch 0023 */
+ static GLint    s_ff1_uAirCx, s_ff1_uHaze;                              /* patch 0024 */
++static GLint    s_ff1_uAirFill;                                         /* patch 0031 */
+ /* patch 0025: the rows of a cruising picture whose camera y is on the tile grid
+  * (y & 15 == 0): the fixed reference for the smooth haze, whatever the step */
+ static float    s_ff1_air_refy[48];
+@@ -10267,6 +10268,9 @@
+      * one fixed amount per row; here it is taken off and put back as a smooth
+      * gradient fixed to the screen, so the bands no longer travel with the ground */
+     "uniform float u_aircx; uniform vec3 u_haze;\n"
++    /* patch 0031 (wide airship): where the slid ground leaves its picture (sides,
++     * bottom), the next game picture slid back to the same moment (AW row 2) */
++    "uniform int u_airfill;\n"
+     "bool in01(vec2 q){ return q.x >= 0.0 && q.y >= 0.0 && q.x < 1.0 && q.y < 1.0; }\n"
+     "bool differ(vec4 a, vec4 b){ return any(greaterThan(abs(a - b), vec4(0.5/255.0))); }\n"
+     "bool inr(vec2 q, vec4 r){ return q.x >= r.x && q.y >= r.y && q.x < r.z && q.y < r.w; }\n"
+@@ -10292,6 +10296,10 @@
+     "  vec4 c = textureLod(L0, q0, 0.0);\n"
+     "  if (hz.z > 0.5 && hz.x < 0.98) { vec3 b = (c.rgb - hz.x * u_haze) / (1.0 - hz.x);\n"
+     "    c.rgb = clamp(mix(b, u_haze, hz.y), 0.0, 1.0); }\n"
++    "  if (u_airfill == 1 && !in01(q0)) {\n"
++    "    vec4 a = texelFetch(AW, ivec2(clamp(int(v_uv.y * float(u_airn)), 0, u_airn - 1), 2), 0);\n"
++    "    vec2 qn = vec2(u_aircx + (v_uv.x - u_aircx) * a.y + a.z, a.x);\n"
++    "    if (in01(qn)) c = textureLod(LN, qn, 0.0); }\n"
+     "  if (u_n > 1) lay(1, u_cls0.y, L1, L0, c);\n"
+     "  if (u_n > 2) lay(2, u_cls0.z, L2, L1, c);\n"
+     "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
+@@ -10484,12 +10492,13 @@
+     const float d = xp[i + 1] - xp[i];
+     return d != 0.f ? fp[i] + (fp[i + 1] - fp[i]) * (x - xp[i]) / d : fp[i];
+ }
+-static void ff1_air_rows(const Ff1Frame *P, float wx, float wy, float *out, int R) {
++/* patch 0031: W = the picture's width in px (256, or the wide 342): x offsets are in its uv */
++static void ff1_air_rows(const Ff1Frame *P, float wx, float wy, float *out, int R, float W) {
+     float ys[48], ws[48], us[48];
+     int n = 0;
+     ff1_air_sorted(P, ys, ws, &n);
+     for (int i = 0; i < n; i++) us[i] = 16.f * (float)i;
+-    const float W = (float)P->w, H = (float)P->h, S = (float)P->scale, cx = W * 0.5f;
++    const float H = (float)P->h, S = (float)P->scale, cx = W * 0.5f;
+     if (s_ff1_air_fog < 0) {
+         /* patch 0026: PSX_FF1_AIRSHIP_HAZE = game (the game's bands, as before 0024) or
+          * 0..100 = strength of the smooth haze in % of the game's (default 0 since patch 0027) */
+@@ -10520,7 +10529,10 @@
+         if (n < 10 || y < ys[0]) continue;
+         const float u = ff1_air_lerp(y, ys, us, n);
+         const float s = ff1_air_lerp(u, us, ws, n);
+-        const float y2 = ff1_air_lerp(u + wy, us, ys, n);
++        float y2 = ff1_air_lerp(u + wy, us, ys, n);
++        /* patch 0031: flying up, the first rows would come from above the ground's top edge, where the
++         * picture is black: a thin dark line under the sky. Keep its first row there. */
++        if (y2 < ys[0] + 0.5f / S) y2 = ys[0] + 0.5f / S;
+         const float s2 = ff1_air_lerp(u + wy, us, ws, n);
+         if (s <= 0.f) continue;
+         o[0] = y2 / H; o[1] = s2 / s; o[2] = wx * s2 / 16.f / W;
+@@ -10628,6 +10640,7 @@
+             s_ff1_uAW = p_glGetUniformLocation(s_ff1_prog, "AW");
+             s_ff1_uAirCx = p_glGetUniformLocation(s_ff1_prog, "u_aircx");
+             s_ff1_uHaze = p_glGetUniformLocation(s_ff1_prog, "u_haze");
++            s_ff1_uAirFill = p_glGetUniformLocation(s_ff1_prog, "u_airfill");
+         }
+     }
+     if (s_ff1_prog == (GLuint)-1) return 0;
+@@ -10690,23 +10703,28 @@
+         p_glUniform2f(s_ff1_uHsh, (P->mx + sx - s_ff1h_ox) / PW, (P->my + sy - s_ff1h_oy) / (float)P->h);
+     }
+     {   /* patch 0023: the airship's ground slides along the plane */
+-        const int air = !wide && s_ff1_air_now && P->air && P->an >= 10;
++        const int air = s_ff1_air_now && P->air && P->an >= 10;      /* patch 0031: wide too */
++        const int afill = air && wide && N && N->air && N->an >= 10 && N->n > 0 && N->wok[N->n - 1] &&
++                          N->ww == P->ww && N->scale == P->scale && N->h == P->h;   /* LN = N's picture (0019) */
+         p_glUniform1i(s_ff1_uAir, air);
++        p_glUniform1i(s_ff1_uAirFill, afill);
+         p_glActiveTexture(PSXGL_TEXTURE0 + FF1_MAX_LAYERS + 2);
+         if (air) {
+             const int R = P->h * P->scale;
+             if (!s_ff1_air_tex || s_ff1_air_texh != R) {
+                 if (s_ff1_air_tex) glDeleteTextures(1, &s_ff1_air_tex);
+-                s_ff1_air_tex = make_tex(0x8814 /* GL_RGBA32F */, R, 2, GL_RGBA, GL_FLOAT);
++                s_ff1_air_tex = make_tex(0x8814 /* GL_RGBA32F */, R, 4, GL_RGBA, GL_FLOAT);
+                 s_ff1_air_texh = R;
+                 free(s_ff1_air_rows);
+-                s_ff1_air_rows = (float *)malloc(sizeof(float) * 8 * (size_t)R);
++                s_ff1_air_rows = (float *)calloc((size_t)R * 16, sizeof(float));   /* 4 rows (0031) */
+             }
+-            ff1_air_rows(P, sx, sy, s_ff1_air_rows, R);
++            ff1_air_rows(P, sx, sy, s_ff1_air_rows, R, PW);
++            if (afill) ff1_air_rows(N, sx - nx, sy - ny, s_ff1_air_rows + 8 * R, R, PW);
+             glBindTexture(GL_TEXTURE_2D, s_ff1_air_tex);
+-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, R, 2, GL_RGBA, GL_FLOAT, s_ff1_air_rows);
++            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, R, 4, GL_RGBA, GL_FLOAT, s_ff1_air_rows);
+             p_glUniform1i(s_ff1_uAirN, R);
+-            p_glUniform1f(s_ff1_uAirCx, 0.5f);
++            /* the game's plane is centred on x 120 (0x800C9D88); 4:3 keeps 128 as before (no visible difference) */
++            p_glUniform1f(s_ff1_uAirCx, wide ? (120.f + XO) / PW : 0.5f);
+             p_glUniform3f(s_ff1_uHaze, 247.f / 255.f, 247.f / 255.f, 247.f / 255.f);
+             p_glUniform2f(s_ff1_uShift, 0.f, 0.f);
+         } else {

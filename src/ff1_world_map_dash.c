@@ -38,7 +38,44 @@ static int ff1d_world_code_present(void) {
            psx_mod_read_word(0x800EE7BCu) == 0x91043E36u;     /* lbu a0, 0x3E36(t0)    */
 }
 
+/* Dec 22: 'Airship: Half Speed' is gone (it broke landing and boarding, notes A8). It changed these words of the
+ * world-map mover, and save states made while it was on still hold them, so loading one brought the bug back with
+ * the switch off. Put the game's words back wherever v1's or v2's are found. */
+typedef struct { uint32_t addr, orig, v2, v1; } Ff1dMover;
+static const Ff1dMover s_mover[] = {
+    { 0x800EDDA4u, 0x24A3FFF8u, 0x24A3FFFCu, 0x24A3FFFCu },   /* up:    camera y - 8    */
+    { 0x800EDDB4u, 0x24420001u, 0x24420001u, 0x24420004u },   /*        step count + 1  */
+    { 0x800EDDCCu, 0x000210C0u, 0x00021040u, 0x00021000u },   /*        count << 3      */
+    { 0x800EE2E0u, 0x24A30008u, 0x24A30004u, 0x24A30004u },   /* down                   */
+    { 0x800EE2F0u, 0x24420001u, 0x24420001u, 0x24420004u },
+    { 0x800EE308u, 0x000210C0u, 0x00021040u, 0x00021000u },
+    { 0x800EE818u, 0x24A3FFF8u, 0x24A3FFFCu, 0x24A3FFFCu },   /* left                   */
+    { 0x800EE828u, 0x24420001u, 0x24420001u, 0x24420004u },
+    { 0x800EE840u, 0x000210C0u, 0x00021040u, 0x00021000u },
+    { 0x800EED54u, 0x24A30008u, 0x24A30004u, 0x24A30004u },   /* right                  */
+    { 0x800EED64u, 0x24420001u, 0x24420001u, 0x24420004u },
+    { 0x800EED7Cu, 0x000210C0u, 0x00021040u, 0x00021000u },
+};
+static void ff1d_airship_speed_back(void) {
+    const int n = (int)(sizeof s_mover / sizeof s_mover[0]);
+    int need = 0;
+    if (psx_mod_read_word(0x800EDDA8u) != 0xACE31918u || psx_mod_read_word(0x800EE2E4u) != 0xACE31918u ||
+        psx_mod_read_word(0x800EE81Cu) != 0xACE31914u || psx_mod_read_word(0x800EED58u) != 0xACE31914u) return;
+    for (int i = 0; i < n; i++) {
+        const uint32_t w = psx_mod_read_word(s_mover[i].addr);
+        if (w == s_mover[i].orig) continue;
+        if (w != s_mover[i].v2 && w != s_mover[i].v1) return;   /* not the code we know */
+        need = 1;
+    }
+    if (!need) return;
+    for (int i = 0; i < n; i++)
+        if (psx_mod_read_word(s_mover[i].addr) != s_mover[i].orig)
+            psx_mod_write_code_word(s_mover[i].addr, s_mover[i].orig);
+    fprintf(stdout, "psxrecomp: FF1 airship: old half-speed code in this save state, the game's own speed put back\n");
+}
+
 static void ff1_world_map_dash_vblank(void) {
+    ff1d_airship_speed_back();
     if (!ff1d_world_code_present()) { s_have_last = 0; return; }
     const uint32_t x = psx_mod_read_word(FF1D_CAM_X), y = psx_mod_read_word(FF1D_CAM_Y);
     const int still = s_have_last && x == s_last_x && y == s_last_y;
