@@ -1142,3 +1142,12 @@ CALM BATTLE START RESULT 2 (user 04:13, build-40, run-b2.log): 'the way you ente
 - CHECKED on the recording with the real code: 2.00 px per 240 Hz picture for the boxes, 0.69 names, 0.25 text, 56 of 300 pictures eased (exactly the slides + 3
   steps), 0.4 ms at most. Real shaders (llvmpipe): redrawn still picture = the game's, 0 of 983040 pixels differ (buffer 0).
 - PSX_FF1_MENU_GLIDE=0 = off. Log: 'FF1 start menu glide: N steps'. Other full-screen menus with the same background get it only if they slide.
+0039 RESULT (user 04:31, build-42, run-m1.log): 'that was fantastic'. START MENU GLIDE DONE (committed 87d991d). Producer waits 0.
+
+## SOFT DASH CAMERA (Dec 22 ~04:40, Claude): patches/0040-ff1-soft-dash-camera.patch (after 0039, renderer only), NOT BUILT
+- One room (3 px) for walking and dashing before. Now a dash has its own: 9 px in the wide picture, 7 in 4:3 (the bars): PSX_FF1_CAMERA_DASH=3..12.
+  Same formula a = m*m / (2C - m): dash 0.25 px a step per step = 8 steps to full speed; walking unchanged (0.2, 5 steps).
+- Real code, offline, biggest speed change in one step: dash from standing 1.00 -> 0.25; walk -> dash 1.00 -> 0.26 and no overshoot (2.37 -> 1.97);
+  dash -> walk 1.00 -> 0.25; turning straight back 3.00 -> 1.01. Real lag 7 px; settled 7 steps after a stop (doors wait 15 steps).
+- Edge fill simulated with the real camera code: straight dash / stop / turning back 0 wrong px; turning a corner at most 11 game px in one corner.
+- WATCH: doors ('slides after stopping', the bug of Step 3), the picture's edges while dashing, the ship and canoe (2 px a step or more: softer too).

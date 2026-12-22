@@ -1,0 +1,62 @@
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 09:32:18.710000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 09:32:18.713000000 +0000
+@@ -11251,6 +11251,11 @@
+  * gentlest that allows this for the speed at hand. A cut (door, battle,
+  * window change of scene) drops the lag at once. PSX_FF1_CAMERA=1..7 = the
+  * lag in px (0 off); needs Smooth People, which moves the people along. */
++/* patch 0040: a dash (2 px a step) had only 2 steps to start and stop in those 3 px, and overshot: a jolt. In the wide
++ * picture there are no bars and the edge is filled from the last shown picture (0019), so a dash may trail by 9 px:
++ * 1/4 px a step, 8 steps to full speed (walking: 1/5, 5 steps, as before). The game waits 15 steps at a door, so the
++ * map has settled before the fade. PSX_FF1_CAMERA_DASH=3..12; 4:3 picture: at most 7 (the bars). */
++static float s_ff1_cam_dash = 9.f;
+ static float s_ff1_cam_cap = -1.f, s_ff1_cam_e[2], s_ff1_cam_v[2], s_ff1_cam_m = 1.f, s_ff1_cam_maxlag = 0.f;
+ static uint64_t s_ff1_cam_cuts = 0, s_ff1_cam_steps = 0;
+ static int ff1_camera_on(void) {
+@@ -11258,8 +11263,12 @@
+         const char *e = getenv("PSX_FF1_CAMERA");
+         float v = (e && e[0]) ? (float)atof(e) : 0.f;
+         s_ff1_cam_cap = v < 1.f ? 0.f : v > 7.f ? 7.f : v;
++        const char *d = getenv("PSX_FF1_CAMERA_DASH");
++        if (d && d[0]) s_ff1_cam_dash = (float)atof(d);
++        if (s_ff1_cam_dash > 12.f) s_ff1_cam_dash = 12.f;
++        if (s_ff1_cam_dash < s_ff1_cam_cap) s_ff1_cam_dash = s_ff1_cam_cap;
+         if (s_ff1_cam_cap > 0.f)
+-            fprintf(stdout, "psxrecomp: FF1 gentle camera: trails by up to %.0f px\n", (double)s_ff1_cam_cap);
++            fprintf(stdout, "psxrecomp: FF1 gentle camera: trails by up to %.0f px, dashing %.0f px\n", (double)s_ff1_cam_cap, (double)s_ff1_cam_dash);
+     }
+     return s_ff1_cam_cap > 0.f && ff1_people_on();
+ }
+@@ -11268,11 +11277,13 @@
+     s_ff1_cam_e[0] = s_ff1_cam_e[1] = s_ff1_cam_v[0] = s_ff1_cam_v[1] = 0.f;
+     s_ff1_cam_m = 1.f;
+ }
+-static void ff1_camera_step(int mx, int my) {     /* the real map moved (mx, my) px */
+-    const float mv[2] = { (float)mx, (float)my }, C = s_ff1_cam_cap;
++static void ff1_camera_step(int mx, int my, int wide) {     /* the real map moved (mx, my) px */
++    const float mv[2] = { (float)mx, (float)my };
+     const float ax = fabsf(mv[0]), ay = fabsf(mv[1]), big = ax > ay ? ax : ay;
+     if (s_ff1_cam_e[0] == 0.f && s_ff1_cam_e[1] == 0.f && s_ff1_cam_v[0] == 0.f && s_ff1_cam_v[1] == 0.f)
+         s_ff1_cam_m = 1.f;
++    const float D = wide || s_ff1_cam_dash < 7.f ? s_ff1_cam_dash : 7.f;
++    const float C = big > 1.f || s_ff1_cam_m > 1.f ? D : s_ff1_cam_cap;   /* patch 0040 */
+     if (big > s_ff1_cam_m) s_ff1_cam_m = big > C ? C : big;
+     const float a = s_ff1_cam_m * s_ff1_cam_m / (2.f * C - s_ff1_cam_m);
+     for (int i = 0; i < 2; i++) {
+@@ -11327,7 +11338,7 @@
+             float x = ((float)F->bs - 14.f) / 40.f;
+             x = x < 0.f ? 0.f : x > 1.f ? 1.f : x;
+             s_ff1b_c0[0] = s_ff1b_c1[0]; s_ff1b_c0[1] = s_ff1b_c1[1]; s_ff1b_d0 = s_ff1b_d1;
+-            if (ff1_camera_on()) { ff1_camera_step(0, 0); s_ff1b_c1[0] = -s_ff1_cam_e[0]; s_ff1b_c1[1] = -s_ff1_cam_e[1]; }
++            if (ff1_camera_on()) { ff1_camera_step(0, 0, s_ff1f[s_ff1b_hold].wok[0]); s_ff1b_c1[0] = -s_ff1_cam_e[0]; s_ff1b_c1[1] = -s_ff1_cam_e[1]; }
+             s_ff1b_d1 = 1.f - x * x * (3.f - 2.f * x);
+             s_ff1b_on = 1;
+             return F;
+@@ -11408,7 +11419,7 @@
+     const int ppl = ff1_people_on();
+     if (ppl) ff1_people_track(F, (why == 0 && F->cls[0] == 1 && (!F->airpair || s_ff1_morph.on || (air2 && !F->px && !F->py))) ? P : NULL, F->px, F->py);
+     if (ff1_camera_on()) {                           /* patch 0012 */
+-        if (why == 0 && F->cls[0] == 1 && !F->airpair) ff1_camera_step(F->px, F->py); else ff1_camera_cut();
++        if (why == 0 && F->cls[0] == 1 && !F->airpair) ff1_camera_step(F->px, F->py, F->wok[0]); else ff1_camera_cut();
+         F->cx = -s_ff1_cam_e[0]; F->cy = -s_ff1_cam_e[1];
+     }
+     {   /* patch 0014: PSX_FF1_CAMERA_LOG=file, one line per shown game picture */
