@@ -1201,3 +1201,18 @@ QUESTION (user 05:21): is the airship's camera soft like the dash? YES, since 00
 - Live: random battles and battle speed directly (their function overrides are now always armed, func_override_add_guarded, and decline at Normal); camera and
   softening by mark 15 to the renderer, in order. Camera Instant = also the airship. Rows without Smooth Motion / Smooth People are grey.
 - CHECKED offline: menu logic with stubs (held buttons at opening ignored, saves, marks, rows), pictures measurements/menu/panel.png, all files compile.
+
+IN-GAME MENU RESULT (user 05:34, build-46, run-g1.log): 'everything was great', committed 90351b5. Log: 13 changes of the battle rate, 1 battle at 2x.
+  Only in the launcher (read at the start): Smooth Motion, Smooth People, Calm Battle Start, the flash switches, World Map Dash, Widescreen.
+## QUEUE DRAINS AGAIN (Dec 22 ~05:50, Claude): patches/0043-present-queue-drains-again.patch (present_thread.c only), NOT BUILT
+- Simulated with the real present_thread.c (240 Hz grid, 1.5 ms jitter). Uneven gaps after a pause / 2x battle leave the pictures up to a period further ahead;
+  the clock keeps that. Old: queue high stays 12-14, at 239.5-239.6 Hz 279-598 waits in 10-15 s. New: moves up one refresh at a time until it is normal, 0 waits in those
+  stretches, queue 10-11. Cost: one quarter-pixel picture left out per move (2-3 of them after a battle); steady running at 239.76 Hz: none.
+- The few waits in the first moment after a pause itself remain (a burst, 1-6). PSX_DISPLAY_CLOCK_DRAIN=0 = old behaviour.
+- CHECK in the run log: 'producer waits' may rise a little at a pause, then must stand still; before it went on climbing (run-a12: 0 -> 1199).
+OPEN FOR THE RELEASE: widescreen is still 'test', default Off (package text and default to decide with the user).
+0043 RESULT (user 05:45, run-h1.log): 'worked perfect'. 4 battles at 2x + state saved / loaded: producer waits 0, queue high 11.
+QUESTION (user 05:45): battle and menu screens stretched to the full width (nothing else). Measured: the game's picture there is 240 x 208 of 256 x 240 (black
+  rim of its own); the battle scenery is ONE rect 0..256 x 0..156 (gpudump-20261127-173911), figures and windows are drawn after it. Full width = 240 * 8 =
+  1920 exactly. Offered with previews: 1 bigger, same shape (1557 x 1080); 2 stretched (figures and letters 1.23 x wider than their shape); 3 battle only:
+  scenery full width, figures in their own shape (effects, hit flashes and windows to be checked). Waiting for her choice.

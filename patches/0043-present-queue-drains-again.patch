@@ -1,0 +1,56 @@
+--- a/runtime/src/present_thread.c	2026-12-22 10:35:20.654000000 +0000
++++ b/runtime/src/present_thread.c	2026-12-22 10:35:20.669000000 +0000
+@@ -84,6 +84,9 @@
+     int64_t  dc_adj_ns;                /* phase lock: keeps due times mid-refresh */
+     uint64_t submit_ns[PT_MAX_SLOTS], nominal_ns[PT_MAX_SLOTS], seq[PT_MAX_SLOTS];
+     uint64_t submit_seq, last_nominal_ns, last_submit_ns;
++    int64_t  dc_spare_min;             /* patch 0043: least time in hand in this window */
++    int      dc_spare_n, dc_drain_on;
++    uint64_t dc_drained;
+     int      next_k, next_n;           /* phase of the next submission (0 = whole frame) */
+     FILE    *dc_log;
+ } P;
+@@ -115,6 +118,24 @@
+     P.last_submit_ns = s;
+ }
+ 
++/* Patch 0043: a pause (save state, menu) or a battle at 2x can leave the pictures up to a whole period further ahead of
++ * the screen than needed; the clock kept that for good and the queue stayed near full. Time in hand = from the next
++ * refresh until the newest whole frame is due. It is lowest just before the next frame comes, normally about one
++ * refresh. If it never went under three in the last 48 refreshes, everything moves up by exactly one refresh, so the
++ * phase lock does not notice. Works in battles and menus too, with one picture per step. Mutex held. */
++static void dc_drain(uint64_t vs_next) {
++    const int64_t R = (int64_t)P.dc_refresh_ns;
++    const int64_t spare = (int64_t)(P.last_nominal_ns + P.dc_delay_ns) + P.dc_adj_ns - (int64_t)vs_next;
++    if (!P.dc_spare_n || spare < P.dc_spare_min) P.dc_spare_min = spare;
++    if (++P.dc_spare_n < 48) return;
++    P.dc_spare_n = 0;
++    if (!P.dc_drain_on || P.dc_spare_min <= 3 * R || R > (int64_t)P.dc_period_ns / 2) return;
++    P.dc_drained++;
++    if (P.dc_adj_ns > R / 2) { P.dc_adj_ns -= R; return; }
++    P.last_nominal_ns -= (uint64_t)R;
++    for (int i = 0; i < P.q_len; i++) P.nominal_ns[P.queue[(P.q_head + i) % PT_MAX_SLOTS]] -= (uint64_t)R;
++}
++
+ static void *present_loop_dc(void) {
+     int shown = -1, prev_blocked = 0;
+     uint64_t shown_seq = 0, last_swap = 0, grid_next = 0, t_start = now_ns();
+@@ -129,6 +150,7 @@
+         uint64_t vs_next = (last_swap && now < last_swap + P.dc_refresh_ns + P.dc_refresh_ns / 2)
+                                ? last_swap + P.dc_refresh_ns : now + P.dc_refresh_ns;
+ #define DC_DUE(s) ((uint64_t)((int64_t)(P.nominal_ns[(s)] + P.dc_delay_ns) + P.dc_adj_ns))
++        if (shown >= 0) dc_drain(vs_next);
+         /* Pick the newest queued frame that is due by the next refresh. */
+         int pick = -1, dropped = 0;
+         while (P.q_len) {
+@@ -307,6 +329,10 @@
+         P.dc_refresh_ns = P.dc_hint_ns ? P.dc_hint_ns : 4170000ull;   /* refined from blocking swaps */
+         P.submit_seq = P.last_nominal_ns = P.last_submit_ns = 0;
+         P.dc_adj_ns = 0;
++        const char *dr = getenv("PSX_DISPLAY_CLOCK_DRAIN");      /* 0 = off */
++        P.dc_drain_on = !(dr && dr[0] == '0');
++        P.dc_spare_n = 0;
++        P.dc_drained = 0;
+         if (P.dc_log) { fclose(P.dc_log); P.dc_log = NULL; }
+         const char *lg = getenv("PSX_PRESENT_LOG");
+         if (P.dc_on && lg && lg[0]) {
