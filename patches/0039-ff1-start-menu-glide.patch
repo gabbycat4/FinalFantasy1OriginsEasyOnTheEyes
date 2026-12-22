@@ -1,0 +1,308 @@
+--- a/runtime/src/gpu.c	2026-12-22 09:28:13.618000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 09:28:13.622000000 +0000
+@@ -8355,6 +8355,18 @@
+         fprintf(stdout, "psxrecomp: FF1 calm battle start: %llu\n", s_ff1b_starts);
+     gr_ff1_layer_mark(11, s_ff1b_n, 0, 0, 0);
+ }
++/* patch 0039: a picture that starts with the blue gradient of a full-screen menu (38h, 9,17 - 247,223): the renderer
++ * keeps its triangles, so the slides of the new game's menu can be drawn at 240 Hz (mark 12) */
++static void ff1mn_note(uint8_t op) {
++    static int first = 0;
++    if (op == 0x02) {
++        if ((gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) first = 1;
++        return;
++    }
++    if (!first || op < 0x20 || op > 0x7F) return;
++    first = 0;
++    if ((op & 0xFE) == 0x38 && gp0_cmd_buf[1] == 0x00110009u && gp0_cmd_buf[7] == 0x00DF00F7u) gr_ff1_layer_mark(12, 0, 0, 0, 0);
++}
+ static int ff1_wide_scene(void) { return s_ff1ws_wide; }
+ static void ff1_wide_scene_note(uint8_t op) {
+     if (s_ff1ws_reg < 0) {
+@@ -8420,6 +8432,7 @@
+     if (opcode == 0x02 && (gp0_cmd_buf[2] & 0x3FFu) >= 256u && (gp0_cmd_buf[2] >> 16 & 0x1FFu) >= 240u) ff1x_frame();   /* 0032 */
+     ff1_wide_scene_note(opcode);
+     ff1b_note(opcode);                               /* patch 0036 */
++    ff1mn_note(opcode);                              /* patch 0039 */
+     if (ff1_poison_skip(opcode)) return;
+     if (ff1_crit_skip(opcode)) return;
+     if (ff1_wide_bar_skip(opcode)) return;
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 09:28:13.620000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 09:28:13.624000000 +0000
+@@ -4275,8 +4275,35 @@
+     s_hq_vn = 0;
+ }
+ 
++/* patch 0039: the menu at the start of a new game slides its boxes 8 px a step (60 a second; the names on the left by 2.75
++ * and 1). While such a picture is drawn (mark 12) the triangles of its batches are kept, so the pictures in between can be
++ * drawn again by the same programs with the triangles on their way (ff1_mn_step / ff1_mn_compose). */
++#define FF1_MN_TV 3000
++#define FF1_MN_GV 96
++#define FF1_MN_RUNS 64
++#define FF1_MN_TRIS ((FF1_MN_TV + FF1_MN_GV) / 3)
++typedef struct {
++    int ok, nt, ng, nr; unsigned long long id;
++    struct { int kind, first, n, mask; } r[FF1_MN_RUNS];
++    float t[FF1_MN_TV * TEXV], g[FF1_MN_GV * 6];
++} Ff1MnRec;
++static Ff1MnRec s_mnr[4];
++static int s_mnr_cur = -1;
++static void ff1_mn_note(int kind, const float *v, int n, int mask, int plain) {   /* kind 1 = textured */
++    Ff1MnRec *R = &s_mnr[s_mnr_cur];
++    if (!R->ok) return;
++    int *cnt = kind ? &R->nt : &R->ng;
++    if (!plain || n % 3 || *cnt + n > (kind ? FF1_MN_TV : FF1_MN_GV) || R->nr >= FF1_MN_RUNS) { R->ok = 0; return; }
++    /* batch key 4 mixes opaque and see-through triangles (a_semi says which): only opaque ones are drawn again */
++    for (int i = 0; kind && i < n; i++) if ((int)(v[i * TEXV + 18] + 0.5f) & 7) { R->ok = 0; return; }
++    const int st = kind ? TEXV : 6;
++    memcpy((kind ? R->t : R->g) + *cnt * st, v, (size_t)(n * st) * sizeof(float));
++    R->r[R->nr].kind = kind; R->r[R->nr].first = *cnt; R->r[R->nr].n = n; R->r[R->nr].mask = mask;
++    R->nr++; *cnt += n;
++}
+ static void flush_tex_batch_impl(void) {
+     if (s_tb_n == 0) return;
++    if (s_mnr_cur >= 0) ff1_mn_note(1, s_tb, s_tb_n, s_tb_mask, (s_tb_semi < 0 || s_tb_semi == 4) && !s_tb_bank_tex && !s_tb_hd_tex && !s_tb_depth && !s_mask_check);   /* patch 0039 */
+     wide_stencil_ready();   /* before any of this batch's GL state */
+     int nverts = s_tb_n, semi = s_tb_semi, dmode = s_tb_depth;
+     s_tb_n = 0;                             /* clear first: re-entrancy safe */
+@@ -4412,6 +4439,7 @@
+ 
+ static void flush_flat_batch_impl(void) {
+     if (s_fb_n == 0) return;
++    if (s_mnr_cur >= 0) ff1_mn_note(0, s_fb, s_fb_n, 0, s_fb_semi < 0 && s_fb_mode == GL_TRIANGLES && !s_fbl_n && !s_fb_depth && !s_mask_check);   /* patch 0039 */
+     wide_stencil_ready();   /* before any of this batch's GL state */
+     if (s_fb_mode != GL_TRIANGLES && !hiw_on())
+         hiw_flush_queue();  /* GL_LINES mirror at once: queued mirrors first */
+@@ -10483,6 +10511,7 @@
+ static void glb_ff1_layer_mark(int op, int a, int b, int c, int d) {
+     if (!s_ctx || !s_raster_ok || s_hiw || !s_hr_fbo) return;
+     if (op == 0) {                                   /* BEGIN */
++        if (s_mnr_cur >= 0) { flush_flat_batch(); flush_tex_batch(); s_mnr_cur = -1; }   /* patch 0039 */
+         if (c <= 0 || d <= 0 || a < 0 || b < 0 || a + c > VRAM_W || b + d > VRAM_H) { s_ff1_draw = -1; return; }
+         int idx = -1;
+         for (int k = 1; k <= FF1_FRAMES && idx < 0; k++) {
+@@ -10523,6 +10552,11 @@
+         ff1_calm_step(b);                                /* patch 0033, 0034 */
+     } else if (op == 10) {                           /* TILT (patch 0033): tilt and zoom (20.12), camera */
+         F->tz = 1; F->tilt = (float)a / 4096.f; F->zoom = (float)b / 4096.f; F->tcam = (uint32_t)c;
++    } else if (op == 12) {                           /* MENU (patch 0039): keep this picture's triangles */
++        flush_flat_batch(); flush_tex_batch();
++        Ff1MnRec *R = &s_mnr[s_ff1_draw];
++        R->ok = 1; R->nt = R->ng = R->nr = 0; R->id = (unsigned long long)F->id;
++        s_mnr_cur = s_ff1_draw;
+     } else if (op == 11) {                           /* BATTLE START (patch 0036): a = step */
+         F->bs = a;
+     } else if (op == 4) {                            /* TINT (patch 0005): poison flash, a = green */
+@@ -11425,6 +11459,177 @@
+     return ok;
+ }
+ 
++/* ---- patch 0039: the sliding menu at the start of a new game -------------------------------------------------------
++ * Each corner of each triangle is followed from picture to picture (triangles are paired by their texture, colour and
++ * order). When a slide is on (many of them move sideways by 1..8 px), a corner is shown at the average of its last 4
++ * places: the uneven steps of the names (3 3 3 2 px) become even, and every slide starts and stops within 4 steps
++ * instead of at once. A bigger jump (the cursor) is never spread. PSX_FF1_MENU_GLIDE=0 = off. */
++typedef struct { float h[4][6]; } Ff1MnHist;
++static Ff1MnHist s_mn_h[2][FF1_MN_TRIS];
++static uint32_t  s_mn_k[2][FF1_MN_TRIS];
++static float     s_mn_from[FF1_MN_TRIS][6], s_mn_to[2][FF1_MN_TRIS][6];
++static int       s_mn_n[2] = {0, 0}, s_mn_at = 0, s_mn_on = 0, s_mn_env = -1;
++static unsigned long long s_mn_id = 0, s_mn_eased = 0;
++static uint16_t  s_mn_lcs[513][513];
++static int ff1_mn_tris(const Ff1MnRec *R, float fx, float fy, uint32_t *key, float (*pos)[6]) {
++    int n = 0;
++    for (int r = 0; r < R->nr; r++) {
++        const int st = R->r[r].kind ? TEXV : 6;
++        const float *v = (R->r[r].kind ? R->t : R->g) + R->r[r].first * st;
++        for (int t = 0; t < R->r[r].n / 3; t++, v += 3 * st, n++) {
++            uint32_t k = 2166136261u + (uint32_t)R->r[r].kind;
++            for (int c = 0; c < 3; c++) {
++                pos[n][c * 2] = v[c * st] - fx; pos[n][c * 2 + 1] = v[c * st + 1] - fy;
++                for (int j = 2; j < st; j++) { uint32_t b; memcpy(&b, &v[c * st + j], 4); k = (k ^ b) * 16777619u; k ^= k >> 15; }
++            }
++            key[n] = k;
++        }
++    }
++    return n;
++}
++/* pair the new list with the old one: same start, same end, longest common part between */
++static void ff1_mn_match(const uint32_t *a, int na, const uint32_t *b, int nb, int *m) {
++    int s = 0, e = 0;
++    for (int i = 0; i < nb; i++) m[i] = -1;
++    while (s < na && s < nb && a[s] == b[s]) { m[s] = s; s++; }
++    while (e < na - s && e < nb - s && a[na - 1 - e] == b[nb - 1 - e]) { m[nb - 1 - e] = na - 1 - e; e++; }
++    const int A = na - s - e, B = nb - s - e;
++    if (A <= 0 || B <= 0 || A > 512 || B > 512) return;
++    for (int i = A; i >= 0; i--) for (int j = B; j >= 0; j--)
++        s_mn_lcs[i][j] = i == A || j == B ? 0 : a[s + i] == b[s + j] ? (uint16_t)(s_mn_lcs[i + 1][j + 1] + 1) :
++                         s_mn_lcs[i + 1][j] > s_mn_lcs[i][j + 1] ? s_mn_lcs[i + 1][j] : s_mn_lcs[i][j + 1];
++    for (int i = 0, j = 0; i < A && j < B;) {
++        if (a[s + i] == b[s + j]) { m[s + j] = s + i; i++; j++; }
++        else if (s_mn_lcs[i + 1][j] >= s_mn_lcs[i][j + 1]) i++; else j++;
++    }
++    /* the same place in both lists, only another picture or colour (a blinking frame): still the same thing */
++    for (int j = 0; j < nb; j++) if (m[j] < 0) {
++        int q = j; while (q < nb && m[q] < 0) q++;
++        const int a0 = j ? m[j - 1] + 1 : 0, a1 = q < nb ? m[q] : na;
++        if (q - j <= 16 && a1 - a0 == q - j) for (int i = j; i < q; i++) m[i] = a0 + i - j;
++        j = q;
++    }
++}
++/* One new picture (R, drawn at fx, fy). 1 = it is shown eased: from s_mn_from to s_mn_to[s_mn_at]. */
++static int ff1_mn_feed(const Ff1MnRec *R, float fx, float fy, int next) {
++    static float pos[FF1_MN_TRIS][6];
++    static int m[FF1_MN_TRIS];
++    const int o = s_mn_at, w = 1 - o;
++    const int n = ff1_mn_tris(R, fx, fy, s_mn_k[w], pos);
++    ff1_mn_match(s_mn_k[o], next ? s_mn_n[o] : 0, s_mn_k[w], n, m);
++    int slide = 0, fresh = 0, ref = -1, on = 0;
++    float best = 0.f;
++    for (int i = 0; i < n; i++) {
++        if (m[i] < 0) { fresh++; continue; }
++        const float *p = s_mn_h[o][m[i]].h[0], dx = fabsf(pos[i][0] - p[0]), dy = fabsf(pos[i][1] - p[1]);
++        if (dx >= 1.f && dx <= 8.f && dy <= 1.f) slide++;
++        const float off = fabsf(s_mn_to[o][m[i]][0] - p[0]);
++        if (off > best && fabsf(p[0] - p[2]) + fabsf(p[0] - p[4]) > 0.f) { best = off; ref = m[i]; }
++    }
++    const int sl = slide >= 32;
++    for (int i = 0; i < n; i++) {
++        Ff1MnHist *H = &s_mn_h[w][i];
++        if (m[i] >= 0) {
++            const Ff1MnHist *Q = &s_mn_h[o][m[i]];
++            for (int c = 0; c < 6; c++) {
++                const float d = pos[i][c] - Q->h[0][c];
++                const int ease = sl && fabsf(d) <= ((c & 1) ? 2.f : 8.f);
++                const float sh = ease ? 0.f : d;               /* a jump: the past moves along */
++                for (int j = 0; j < 3; j++) H->h[j + 1][c] = Q->h[j][c] + sh;
++                H->h[0][c] = pos[i][c];
++                s_mn_from[i][c] = s_mn_to[o][m[i]][c] + sh;
++            }
++        } else {                                               /* new: a new box takes over the way of the old one */
++            const int take = fresh >= 32 && ref >= 0;
++            for (int c = 0; c < 6; c++) {
++                const float *q = take && !(c & 1) ? &s_mn_h[o][ref].h[0][0] : NULL;
++                for (int j = 0; j < 3; j++) H->h[j + 1][c] = pos[i][c] + (q ? s_mn_h[o][ref].h[j][0] - q[0] : 0.f);
++                H->h[0][c] = pos[i][c];
++                s_mn_from[i][c] = pos[i][c] + (q ? s_mn_to[o][ref][0] - q[0] : 0.f);
++            }
++        }
++        for (int c = 0; c < 6; c++) {
++            const float t = (H->h[0][c] + H->h[1][c] + H->h[2][c] + H->h[3][c]) * 0.25f;
++            s_mn_to[w][i][c] = t;
++            if (fabsf(t - pos[i][c]) > 0.01f || fabsf(s_mn_from[i][c] - pos[i][c]) > 0.01f) on = 1;
++        }
++    }
++    s_mn_n[w] = n; s_mn_at = w;
++    return on;
++}
++static int ff1_mn_step(const Ff1Frame *F) {
++    s_mn_on = 0;
++    if (s_mn_env < 0) { const char *e = getenv("PSX_FF1_MENU_GLIDE"); s_mn_env = !(e && e[0] == '0'); }
++    if (!F || !s_mn_env) return 0;
++    flush_flat_batch(); flush_tex_batch(); flush_cpu_upload();
++    const int i = (int)(F - s_ff1f);
++    const Ff1MnRec *R = &s_mnr[i];
++    if (!R->ok && R->id == (unsigned long long)F->id && R->id) {
++        static int told = 0;
++        if (!told++) fprintf(stdout, "psxrecomp: FF1 start menu glide: a menu picture could not be kept (%d + %d corners, %d batches)\n", R->nt, R->ng, R->nr);
++    }
++    if (!R->ok || R->id != (unsigned long long)F->id || R->nt + R->ng == 0 || F->scale != s_hr_scale ||
++        !ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") || !pt_display_clock_active()) { s_mn_n[s_mn_at] = 0; return 0; }
++    const int next = s_mn_n[s_mn_at] > 0 && s_mn_id + 1 == R->id;
++    s_mn_id = R->id;
++    s_mn_on = ff1_mn_feed(R, (float)F->x, (float)F->y, next);
++    if (s_mn_on && s_mn_eased++ % 200 == 0)
++        fprintf(stdout, "psxrecomp: FF1 start menu glide: %llu steps\n", s_mn_eased);
++    return s_mn_on;
++}
++/* Draw the picture again, f of the way, into the composite (as big as F). */
++static int ff1_mn_compose(const Ff1Frame *F, float f) {
++    static float buf[FF1_MN_TV * TEXV];
++    const Ff1MnRec *R = &s_mnr[F - s_ff1f];
++    const int S = F->scale, W = F->w * S, H = F->h * S;
++    if (!s_tex_prog || !s_geo_prog || R->id != (unsigned long long)F->id) return 0;
++    if (!s_ff1_comp_tex || s_ff1_comp_w != W || s_ff1_comp_h != H) {
++        if (s_ff1_comp_fbo) p_glDeleteFramebuffers(1, &s_ff1_comp_fbo);
++        if (s_ff1_comp_tex) glDeleteTextures(1, &s_ff1_comp_tex);
++        s_ff1_comp_tex = make_tex(GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE);
++        p_glGenFramebuffers(1, &s_ff1_comp_fbo);
++        p_glBindFramebuffer_raw(PSXGL_DRAW_FRAMEBUFFER, s_ff1_comp_fbo);
++        p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_ff1_comp_tex, 0);
++        s_ff1_comp_w = W; s_ff1_comp_h = H;
++    }
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_ff1_comp_fbo);
++    glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
++    glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT);
++    glViewport(0, -F->y * S, W, VRAM_H * S);                    /* rows as in VRAM, this picture's at the bottom */
++    p_glUseProgram(s_geo_prog);
++    p_glUniform1f(s_geo_uXoff, (float)-F->x); p_glUniform1f(s_geo_uXhalf, (float)F->w / 2.f);
++    p_glUseProgram(s_tex_prog);
++    p_glUniform1f(s_tex_uXoff, (float)-F->x); p_glUniform1f(s_tex_uXhalf, (float)F->w / 2.f);
++    int tri = 0;
++    for (int r = 0; r < R->nr; r++) {
++        const int kind = R->r[r].kind, st = kind ? TEXV : 6, n = R->r[r].n;
++        memcpy(buf, (kind ? R->t : R->g) + R->r[r].first * st, (size_t)(n * st) * sizeof(float));
++        for (int t = 0; t < n / 3; t++, tri++) for (int c = 0; c < 3; c++) {
++            const float *a = &s_mn_from[tri][c * 2], *b = &s_mn_to[s_mn_at][tri][c * 2];
++            buf[(t * 3 + c) * st]     = (float)F->x + floorf((a[0] + (b[0] - a[0]) * f) * (float)S + 0.5f) / (float)S;
++            buf[(t * 3 + c) * st + 1] = (float)F->y + floorf((a[1] + (b[1] - a[1]) * f) * (float)S + 0.5f) / (float)S;
++        }
++        if (kind) {
++            p_glUseProgram(s_tex_prog);
++            bind_textured_resources(s_raw_tex, s_raw_tex, 0);
++            p_glUniform1i(s_uMaskset, R->r[r].mask);
++            p_glUniform1i(s_uSemimode, 0); p_glUniform1i(s_uSemipass, 0);
++            p_glBindVertexArray(s_tex_vao); p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
++        } else {
++            p_glUseProgram(s_geo_prog);
++            p_glBindVertexArray(s_geo_vao); p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
++        }
++        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)(n * st) * sizeof(float)), buf, PSXGL_STREAM_DRAW);
++        glDrawArrays(GL_TRIANGLES, 0, n);
++    }
++    p_glUseProgram(s_geo_prog);
++    p_glUniform1f(s_geo_uXoff, 0.f); p_glUniform1f(s_geo_uXhalf, 512.f);
++    p_glUseProgram(s_tex_prog);
++    p_glUniform1f(s_tex_uXoff, 0.f); p_glUniform1f(s_tex_uXhalf, 512.f);
++    hr_end();
++    return 1;
++}
++
+ /* ---- FF1OriginsRecomp patch 0011: Still Softening -------------------------
+  * On a monitor that holds each picture, a scrolling map looks a little soft
+  * and turns razor sharp the moment it stops: a small flash at every start and
+@@ -11636,6 +11841,25 @@
+                 s_ff1st.inb++;
+             }
+         }
++        if (ff1_mn_step(ff1_cur)) {                  /* patch 0039 */
++            for (int k = 1; k < 4; k++) {
++                if (!ff1_mn_compose(ff1_cur, (float)k / 4.0f)) break;
++                p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
++                glDisable(GL_SCISSOR_TEST);
++                glViewport(0, 0, ww, wh);
++                if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
++                    glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
++                }
++                present_bezel(ww, wh, lx, ly, lw, lh);
++                present_target_quad(s_ff1_comp_tex, (float)w, (float)h, 0, 0, w, h, linear,
++                                    lx, ly, lw, lh, 1, 1, ff1_cur->scale);
++                pres_record(GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
++                ff1_soft_pass(ff1_soft0 + (s_ff1_soft - ff1_soft0) * (float)k / 4.0f, lx, ly, lw, lh);
++                pt_set_next_phase(k, 4);
++                gl_swap_with_osd();
++                s_ff1st.inb++;
++            }
++        } else
+         if (ff1_prev && ff1_env(&s_ff1_inb, "PSX_FF1_INBETWEEN") && pt_display_clock_active()) {
+             for (int k = 1; k < 4; k++) {
+                 const float ex = ff1_prev->cx + (ff1_cur->cx - ff1_prev->cx) * (float)k / 4.0f;
+@@ -11699,6 +11923,8 @@
+     if (ff1_cur && s_ff1b_on && src_tex == s_hr_tex && !geometry && ff1_hold_compose(&s_ff1f[s_ff1b_hold], 0, 1.f)) {   /* patch 0036 */
+         s_ff1f[s_ff1b_hold].cx = s_ff1b_c1[0]; s_ff1f[s_ff1b_hold].cy = s_ff1b_c1[1];
+         ff1_real_comp = 1;
++    } else if (ff1_cur && s_mn_on && src_tex == s_hr_tex && !geometry && ff1_mn_compose(ff1_cur, 1.f)) {   /* patch 0039 */
++        ff1_real_comp = 1;
+     } else
+     if (ff1_cur && ff1_cur->state == 2 && !ff1_cur->overflow && ff1_cur->cls[0] == 1 &&
+         ff1_cur->scale == s_hr_scale && src_tex == s_hr_tex && !geometry &&

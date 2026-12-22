@@ -1131,3 +1131,14 @@ CALM BATTLE START RESULT 2 (user 04:13, build-40, run-b2.log): 'the way you ente
 - MEASURED in the video (240 pictures a second): the right-hand boxes stand still for exactly 4 camera pictures (= one 60 Hz step), then jump 15.6
   camera px = 8 game px; ~16 steps out, 16 back. The text on the left (class names) slides too, by less. So: 60 Hz jumps of 8 px = 480 px a second.
 - PLAN: 3 pictures in between (2 px each), as in FF2. NEEDS FIRST: a recording of the drawing commands of this menu (build-dev, gpudump).
+0038 RESULT (user 04:23, build-41, run-b3.log): 'battles were great'. CALM BATTLE START DONE (0036-0038 committed, 704af48).
+
+## START MENU GLIDE (Dec 22 ~04:40, Claude): patches/0039-ff1-start-menu-glide.patch (after 0038; gpu.c + renderer), NOT BUILT
+- MEASURED (gpudump-20261222-042226, 300 pictures): menu picture = 38h gradient (9,17 - 247,223), then ~33 x 2Ch, ~172 x 64h, 1 x 28h, all opaque. A slide:
+  right-hand boxes 8 px a step for ~15 steps, names 3 3 3 2 px (2.75), class text / hero 1 px, 1/4 and 1/2 px down: rounded, so uneven.
+- NOW: mark 12 = such a picture; the renderer keeps the triangles of its batches (ff1_mn_note), pairs them with the last picture's (same texture / colour, order;
+  a blinking frame by its place), shows each corner at the average of its last 4 places (all steps even, soft start / stop in 4 steps, 1.5 steps = 25 ms behind)
+  and draws 3 pictures in between with the same programs. Only while >= 32 triangles move sideways 1..8 px; the cursor and bigger jumps are never spread.
+- CHECKED on the recording with the real code: 2.00 px per 240 Hz picture for the boxes, 0.69 names, 0.25 text, 56 of 300 pictures eased (exactly the slides + 3
+  steps), 0.4 ms at most. Real shaders (llvmpipe): redrawn still picture = the game's, 0 of 983040 pixels differ (buffer 0).
+- PSX_FF1_MENU_GLIDE=0 = off. Log: 'FF1 start menu glide: N steps'. Other full-screen menus with the same background get it only if they slide.

@@ -193,7 +193,7 @@ UPDATE Dec 22 2026, 04:20: AIRSHIP DONE; CALM BATTLE START WRITTEN
 - 03:42: 0035 'perfect': the airship (wide, eased camera, smooth take-off / landing, calm sea) is finished.
 - Calm Battle Start: patches/0036-ff1-calm-battle-start.patch + switch, NOT BUILT / tested at writing (notes 'CALM BATTLE START').
 TO DO LIST (v1.1, her order):
-  1. Calm Battle Start: approved (0036, 0037); 0038 (white sides after a battle) written, to test. Then: new game menu slides at 240 (notes: NEW GAME MENU SLIDES).
+  1. Calm Battle Start: DONE (0036-0038). Start menu glide: 0039 written, to build and test (notes: START MENU GLIDE).
   2. NEW: SOFTER DASH CAMERA (the camera jolts when a dash starts): formula and measurements in notes 'TO DO: SOFTER DASH CAMERA'.
   3. Reduce Random Battles (Normal / Fewer / Off).
   4. In-game menu.
