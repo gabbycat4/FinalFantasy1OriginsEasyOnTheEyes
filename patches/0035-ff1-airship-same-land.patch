@@ -1,0 +1,44 @@
+--- a/runtime/src/gpu.c	2026-12-22 08:34:51.144000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 08:34:51.147000000 +0000
+@@ -6074,6 +6074,13 @@
+     if (ff1x) {
+         as_rect = 0;
+         for (int i = 0; i < 4; i++) { ff1x_px[i] += draw_offset_x * 65536; ff1x_py[i] += draw_offset_y * 65536; }
++        /* patch 0035: the game gives a flying tile texel columns 0..15 as its two sides (it takes 1 off the right
++         * one, which would not fit a byte at 256): 15 columns stretched over 16, so all land hopped half a pixel
++         * sideways at every take-off and landing. Here the right side is the full 16, as on foot. */
++        if ((clut & 0x3F) == 48 && clut_y >= 495) {     /* 14 wide at the sheet's right edge, 15 high at its bottom */
++            if (u[1] - u[0] >= 14 && u[1] - u[0] <= 15 && u[3] - u[2] == u[1] - u[0]) { u[1] = u[0] + 16; u[3] = u[2] + 16; }
++            if (v[2] - v[0] == 15 && v[3] - v[1] == 15) { v[2] = v[0] + 16; v[3] = v[1] + 16; }
++        }
+     }
+     if (as_rect) {
+         const int n_precise = textured_quad_precise_vertices(k_quad_words);
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 08:34:51.146000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 08:34:51.149000000 +0000
+@@ -5061,7 +5061,11 @@
+                                   int semi, const int *lim) {
+     /* PS1 dithering: texture-modulated polygons only (never raw texels or
+      * rectangles), while E1 bit 9 is set. */
+-    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect;
++    /* patch 0035: the airship's ground at its exact corners. On foot the same land is drawn with rectangles, which the
++     * console never dithers; dithered, it is up to a colour step darker with a fixed dot pattern: a change of
++     * the whole picture at take-off and landing, and dots riding on the moving ground. */
++    const int ff1_ground = s_pc_valid && clut_x == 768 && clut_y >= 495 && clut_y <= 511 && ((texpage >> 7) & 3) == 1;
++    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect && !ff1_ground;
+     // Mode 2 needs proven world geometry. Sprites, HUD and untracked packets
+     // retain point sampling; their cutout pixels must stay sharp.
+     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
+@@ -5081,6 +5085,12 @@
+         psx_uv_tri_center_sample(xs, ys, mu, mv, s_pq_valid, lim_buf);
+         us = mu; vs = mv;
+         lim = lim_buf;
++        if (ff1_ground) {   /* patch 0035: a tile never shows its neighbour in the sheet along its edges */
++            const int u0 = us[0] < us[1] ? (us[0] < us[2] ? us[0] : us[2]) : (us[1] < us[2] ? us[1] : us[2]);
++            const int v0 = vs[0] < vs[1] ? (vs[0] < vs[2] ? vs[0] : vs[2]) : (vs[1] < vs[2] ? vs[1] : vs[2]);
++            lim_buf[0] = u0; lim_buf[1] = v0;
++            lim_buf[2] = u0 + 15 > 255 ? 255 : u0 + 15; lim_buf[3] = v0 + 15 > 255 ? 255 : v0 + 15;
++        }
+     }
+     s_scene_prims_tex++;
+     int base_x = (texpage & 0xF) * 64;

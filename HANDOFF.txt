@@ -186,3 +186,16 @@ NEXT: her test (still 4:3: must look and land as the original; log 'airship grou
 - 03:32: 0034 (FF2-style airship camera) 'beautiful'. Then written: patches/0035-ff1-airship-same-land.patch (no picture change at
   take-off / landing; notes 'A12'), NOT BUILT at writing. After that the airship is done unless she sees more. Rest of her v1.1 list:
   Calm Battle Start, water rate, Reduce Random Battles, in-game menu, README (incl. airship text), v1.1 release.
+
+=====================================================================
+UPDATE Dec 22 2026, 04:20: AIRSHIP DONE; CALM BATTLE START WRITTEN
+=====================================================================
+- 03:42: 0035 'perfect': the airship (wide, eased camera, smooth take-off / landing, calm sea) is finished.
+- Calm Battle Start: patches/0036-ff1-calm-battle-start.patch + switch, NOT BUILT / tested at writing (notes 'CALM BATTLE START').
+TO DO LIST (v1.1, her order):
+  1. Calm Battle Start: test world map, cave / castle, boss.
+  2. NEW: SOFTER DASH CAMERA (the camera jolts when a dash starts): formula and measurements in notes 'TO DO: SOFTER DASH CAMERA'.
+  3. Reduce Random Battles (Normal / Fewer / Off).
+  4. In-game menu.
+  5. README (airship section, F5 / F7 / Tab, all new switches), VERSION 1.1.0, release notes, AppImage, plasma test.
+  6. Queue waits after a save state or a 2x battle (cause narrowed down, notes end): small fix in the present thread.

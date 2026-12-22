@@ -1080,3 +1080,32 @@ A12 (Dec 22 ~04:05, Claude): patches/0035-ff1-airship-same-land.patch (after 003
 - CAUSE 2: the PS1 dithers polygons (flying) but never rectangles (walking), E1 bit 9 is on: up to one colour step darker, with a 4x4
   dot pattern that also rode on the moving ground. Off for the airship's ground only.
 - Real shader, 256 tiles: pixels that differ between walking and flying at tilt 0: 41.0 % -> 0.0 %; brightness 46.86 -> 49.03 = on foot.
+A12 RESULT (user 03:42, build-38, run-a12.log): 'everything is incredible ... landing and taking off was perfect'. THE AIRSHIP IS DONE.
+
+## CALM BATTLE START (Dec 22 ~04:20, Claude): patches/0036-ff1-calm-battle-start.patch + switch 'Calm Battle Start' (default On), NOT BUILT
+- THE GAME'S EFFECT (gpudump-20261127-155045): the last picture as a texture (page 114h, CLUT 8008h) drawn as 239 strips of 256 x 1 from
+  y 238 up, every second one sliding the other way, 5 px more a step, under a 62h additive white rect, +5 a step (51 steps); then the
+  white alone FF -> 00 (17 steps). 68 steps = 1.13 s.
+- NOW (as FF2 Step 5d): the last map picture is held (its gentle camera settles), 14 steps as it is, 40 steps of an even fade to black
+  at 240 Hz, then black. Game, time and sound unchanged. The picture keeps its shape (wide) and turns 4:3 for the battle at step
+  60, when all is black. Without Smooth Motion the original effect stays.
+- Detector run on 32 recordings (> 3600 pictures): 44 of 44 battle-start pictures found, 0 elsewhere. Only a WORLD MAP battle start is
+  recorded: check a cave / castle / boss battle.
+
+## TO DO: SOFTER DASH CAMERA (user, Dec 22 03:42: 'when you dash the camera is a little harsh, it almost jolts for a quick second before
+  the screen catches up'; FFMQ and FF2 have a trick for this)
+- MEASURED (ff1_camera_step, lag cap C = 3): acceleration a = m*m / (2C - m): walking (m 1) 0.2 px a step = 5 steps to full speed, dashing
+  (m 2) 1.0 = only 2 steps. Shown speed per step: dash from standing 1.0 2.0 2.0; walk -> dash 1.0 2.0 2.37 2.24 2.15: it
+  even OVERSHOOTS the dash speed = the jolt.
+- FFMQ (ffmq_layers.c UpdateCamera, Steps 3 / 10b; FF2 has the same camera): room for the lag M = 12 px, a = v*v / (2(M - 1) - v) = 0.2 for a dash
+  (as gentle as walking here), at least 1/16; 'arrived' when the rest is under one a. Dash: 8-10 steps to full speed.
+- PLAN: for a dash allow ~9-11 px of lag (a 0.2-0.25), speed never above the real one, walk <-> dash changes ramped. Was impossible in 4:3
+  (7 px showed the edge / slid on alone at doors: the game freezes the party 15 steps before the fade); the wide picture has an edge
+  fill now. Must solve: at a door the lag has to be gone in time (e.g. catch up faster when the party stands).
+WATCH: producer waits again in run-a12 (0 -> 1199, 3.2 s total, queue high 15), 0 in run-a10 / a11: not tied to the airship. Look for what
+  she does in those runs (F7 states? battles at 2x? window focus?) before changing anything.
+  Clue: in run-a12 the waits begin right after battles at 2x (the picture queue stays full when the speed goes back to 1x; same as 'leaving 2x in
+  the middle of a pair', Dec 20). Compare the runs' battle / state-load counts before changing the clock.
+  COUNTED: waits only in runs with a save state saved / loaded (wa3 1, wa4 2, a9 3) or battles at 2x (a12: 6 battles, 2 states); the two runs with neither
+  (a10, a11) have 0. So: a state (a pause of the game) or 2x leaves too many pictures queued, and the queue never drains again.
+  FIX IDEA: after such a pause drop / re-time the queued pictures once (present_thread.c display clock), check with PSX_PRESENT_LOG.
