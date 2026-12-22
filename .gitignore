@@ -93,3 +93,8 @@ starvation_dump.jsonl
 !/.recomp.json
 /FF1Saves/
 /_to_delete/
+# Helper apps: your save backups; AppImages copied to the top folder
+/apps/*/backups/
+/*.AppImage
+/*.AppImage.sha256
+/old-appimages/

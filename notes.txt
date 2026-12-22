@@ -1230,3 +1230,6 @@ QUESTION (user 05:45): battle and menu screens stretched to the full width (noth
   stretched. Log: waits 0, one kept odd picture (62h white rect 256 x 240).
 RELEASE 1.1.0 PREPARED (Dec 22 ~06:30, Claude): VERSION, README, RELEASE_NOTES_v1.1.0.md, Widescreen default On and no longer 'test'. To do: she reads the README,
   AppImage, plasma test (60 Hz: Smooth Motion there is untested), tag + GitHub release.
+RELEASE 1.1.0 (user 06:53): AppImage built (build-package-1.1) and tested by her. Plasma PC (i5-4570, HD 7800): 'way too slow', test skipped. README: 'What computer you need'.
+  AppImage needs GLIBC_2.43 (acosf, atan2f, sqrtf, log10f; libSDL3 too): built on CachyOS. To reach older systems, build it in a container with an older glibc (later).
+  apps/: her three helper apps (copies, without her backups). New: Recorder knows FF1, Save Mover names the F7 slots, tools/release/make_appimage.sh for the Builder.

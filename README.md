@@ -15,7 +15,7 @@ It started with one question: *why does walking across this map hurt my eyes?* T
 | **16:9** | world map, towns, castles, caves and the airship, with more world instead of a stretched picture |
 | **0** | changes to the game's story, balance or music, unless you ask for them |
 
-**Jump to:** [Features](#features) · [Download and play](#download-and-play) · [How the tricks work](#how-the-tricks-work) · [Building from source](#building-from-source)
+**Jump to:** [Features](#features) · [Download and play](#download-and-play) · [What computer you need](#what-computer-you-need) · [How the tricks work](#how-the-tricks-work) · [Building from source](#building-from-source)
 
 ---
 
@@ -78,9 +78,31 @@ Press **Share** (Select) or **Ctrl+M**, and the game waits for you. Change rando
 
 Settings and saves are kept in `~/.local/share/` under the app's name, so they survive updates. Save states may stop loading after an update, so save inside the game as well.
 
-**Display:** built and tested on a **240 Hz** monitor. The game runs on other refresh rates too, but the smoothing is untested there.
-
 **Controller:** any controller SDL recognises. A PS4 controller was used for testing.
+
+---
+
+## What computer you need
+
+It's a PlayStation game, but this is not a light program. It draws 240 pictures a second at four times the original size, and it takes every one of them apart in layers.
+
+| | Tested, runs smoothly | My estimate for a good time |
+|---|---|---|
+| **Processor** | AMD Ryzen 7 2700 | Ryzen 5 2600, Intel Core i5-10400, or anything newer. Speed per core matters more than the number of cores. |
+| **Graphics card** | AMD Radeon RX 6600 | A dedicated card from the last six or seven years |
+| **Memory** | 16 GB | 8 GB |
+| **Screen** | 1920 × 1080 at 240 Hz | 240 Hz for the full effect. Other refresh rates are untested. |
+| **System** | CachyOS (Arch), KDE Plasma, Wayland | 64-bit Linux with **glibc 2.43 or newer** |
+
+**Too slow:** an Intel Core i5-4570 with a Radeon HD 7800. That's a good PC from 2013, and it couldn't keep up.
+
+The middle column is what was really tested. The right column is an educated guess, so if you try something else, I'd love to hear how it went.
+
+**Where the work goes.** The game has 16.7 milliseconds for each step. In measurements on the Ryzen 7 2700, half of all steps were done in about 7, but the slowest one in a hundred needed about 15. So there's room to spare most of the time, and very little in the worst moments.
+
+**About glibc.** That's the basic library of every Linux system, and the AppImage uses the one you have. Up-to-date Arch, CachyOS and Fedora 44 are new enough. Debian 13 and Fedora 43 are too old, and there you'd need to build from source. To see your version, run `ldd --version`.
+
+**If it stutters,** try these on the Mods page, one at a time: **Battle Speed 2x** off (it doubles the work in battles), then **Widescreen** off, then **Smooth Motion** off. The last one helps most, but it also takes Gentle Camera and Still Softening with it.
 
 ---
 
@@ -249,6 +271,10 @@ python3 psxrecomp/psxrecomp_cli.py rebuild --config game.toml --project-root . -
 ```
 
 To make the AppImage: `scripts/package_release.sh --channel public --platform linux --allow-dirty`. The `--allow-dirty` flag is needed because the patches are applied inside the framework folder.
+
+### Helper apps
+
+Three small programs with windows are in [`apps/`](apps): one **moves your saves** between your own build and the AppImage, one **builds the AppImage** with a click, and one **records a test run** with its logs and timing. They were made along the way and helped a lot, so they're included. You don't need them to play.
 
 ### Windows (unsupported, untested)
 

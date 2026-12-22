@@ -23,3 +23,4 @@
 - Widescreen, Battle Speed 2x, Gentle Camera, Still Softening and Calm Battle Start are on by default. All can be switched off on the Mods page.
 - Updating from v1.0.0: your memory card saves and settings stay. Save states from v1.0.0 may not load, so save inside the game first.
 - Smooth Motion was built and tested on a 240 Hz monitor.
+- Needs a fairly modern PC (tested on a Ryzen 7 2700 with an RX 6600) and a recent Linux with glibc 2.43 or newer, such as up-to-date Arch, CachyOS or Fedora 44. See the README for details.
