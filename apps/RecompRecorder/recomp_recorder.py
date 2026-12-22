@@ -56,12 +56,18 @@ BIOS = "@Sega CD (U) - Model 1 v1.10 (1992).bin"
 # own folder ("exe"). "args": arguments for a built program (not for AppImages); "@x" = the file
 # x in the project. "env": logging switches, {out} = this run's folder. "copy": files the game
 # writes somewhere else, copied in afterwards. "check": text worth showing from game.log.
+# "run": how the first "prefer" program is started, if not directly (e.g. by the project's own script).
 PROFILES = [
     {"key": "FF1", "title": "Final Fantasy I (Origins)", "folders": ["FF1OriginsRecomp", "FinalFantasy1OriginsEasyOnTheEyes"],
      "prefer": ["build-release/Final_Fantasy_I_Origins*", "FF1-Origins*.AppImage", "dist/FF1-Origins*.AppImage"],
      "cwd": "project", "args": [],
      "env": {"PSX_PRESENT_LOG": "{out}/present.csv", "PSX_FF1_CAMERA_LOG": "{out}/camera.csv"},
      "check": ["producer waits", "comfort menu", "full screen", "Battle Speed", "error", "failed"]},
+    {"key": "Albert", "title": "Albert Odyssey", "folders": ["AlbertOdessyRecomp", "AlbertOdysseyRecomp"],
+     "prefer": ["build/recomp-build/saturn", "AlbertOdyssey*.AppImage"],
+     "cwd": "project", "args": [], "run": "python3 tools/run.py --play -- --fullscreen",
+     "env": {"SATURNKIT_FRAME_CSV": "{out}/frames.csv"},
+     "check": ["window:", "comfort menu", "graphics card", "pictures:", "audio stream", "BATTLE", "stopped", "ERROR", "error"]},
     {"key": "FFMQ", "title": "Final Fantasy Mystic Quest", "folders": ["FinalFantasyMysticQuestSNESRecomp"],
      "prefer": ["build-port/FinalFantasyMysticQuestSNESRecomp", "build/FinalFantasyMysticQuestSNESRecomp",
                 "*.AppImage"],
@@ -223,6 +229,8 @@ def default_command(project, program, profile):
     rel = os.path.relpath(program, cwd)
     exe = shlex.quote(rel if rel.startswith("..") else "./" + rel)
     words = ["%s=%s" % (k, v) for k, v in profile.get("env", {}).items()] + [exe]
+    if profile.get("run") and fnmatch.fnmatch(os.path.relpath(program, project), profile["prefer"][0]):
+        return cwd, " ".join(words[:-1] + [profile["run"]])
     if not program.lower().endswith(".appimage"):
         for a in profile.get("args", []):
             if a.startswith("@"):
@@ -243,7 +251,7 @@ def stale_warning(project, program):
     except OSError:
         return ""
     newest, newest_path, count = 0, "", 0
-    for sub in ("src", "game", "launcher", "snesrecomp/src", "recomp"):
+    for sub in ("src", "saturnkit", "game", "launcher", "snesrecomp/src", "recomp"):
         top = os.path.join(project, sub)
         if not os.path.isdir(top):
             continue
@@ -428,7 +436,7 @@ def comfort_dirs():
 
 
 def frame_stats(folder):
-    """Short numbers from frame_timing.csv-style files (present_seconds column)."""
+    """Short numbers from the timing files: present_seconds, t_us (each picture's time) or ms (since the one before)."""
     lines = []
     for path in sorted(glob.glob(os.path.join(folder, "*.csv"))):
         try:
@@ -438,15 +446,19 @@ def frame_stats(folder):
         except OSError:
             continue
         name = os.path.basename(path)
-        if "present_seconds" in header:
-            i = header.index("present_seconds")
+        col = next((c for c in ("present_seconds", "t_us", "ms") if c in header), None)
+        if col:
+            i = header.index(col)
             t = []
             for r in rows:
                 try:
                     t.append(float(r[i]))
                 except (ValueError, IndexError):
                     pass
-            d = sorted((b - a) * 1000 for a, b in zip(t, t[1:]) if b > a)
+            if col == "ms":
+                d = sorted(x for x in t if x > 0)
+            else:
+                d = sorted((b - a) * (1000 if col == "present_seconds" else 0.001) for a, b in zip(t, t[1:]) if b > a)
             if d:
                 med = d[len(d) // 2]
                 p99 = d[min(len(d) - 1, int(len(d) * 0.99))]

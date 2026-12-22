@@ -15,7 +15,7 @@ System Settings -> Keyboard -> Shortcuts -> Add New -> Application... -> "Recomp
 Mark moment" -> pick a key (Pause or Meta+M).
 
 ## Each test
-1. **Game project**: your games are at the top (Mystic Quest, Lagoon, Double Dragon II, Ninja
+1. **Game project**: your games are at the top (Final Fantasy I, Albert Odyssey, Mystic Quest, Lagoon, Double Dragon II, Ninja
    Gaiden II, Blades of Steel, Yo! Noid, Contra, Lunar EB, Vay, Warriors of the Eternal Sun ...).
 2. **Program**: the playable build is preselected (e.g. `build-port/...`, `build-play/...`,
    `build/native/runtime/...`, or the AppImage). A red line means the source changed after
