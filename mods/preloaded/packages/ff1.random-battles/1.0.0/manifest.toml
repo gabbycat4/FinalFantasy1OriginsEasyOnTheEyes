@@ -1,0 +1,43 @@
+format_version = 5
+id = "ff1.random-battles"
+version = "1.0.0"
+name = "Fewer Random Battles"
+author = "FF1OriginsRecomp"
+description = "Walk further between random battles. Story battles and bosses are never affected."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-01541"
+
+[[feature]]
+id = "random-battles"
+name = "Fewer Random Battles"
+description = "Disabled by default (the game's own number of battles). With this on, the game checks for a random battle only on every second or third step, or never. Battles keep the game's own rhythm, stretched over a longer walk. Story battles and bosses always come. Fewer battles also mean less experience and money, so switch it off for a while if a boss is too strong. Applies on the next launch."
+group = "Gameplay"
+default_enabled = false
+
+[[option]]
+feature = "random-battles"
+id = "rate"
+label = "Random battles"
+description = "Half: about twice as many steps between battles. A third: about three times as many. None: no random battles at all."
+group = "Gameplay"
+type = "choice"
+default = "half"
+
+[[option.choice]]
+value = "half"
+label = "Half"
+
+[[option.choice]]
+value = "third"
+label = "A third"
+
+[[option.choice]]
+value = "none"
+label = "None"
+
+[[plugin]]
+feature = "random-battles"
+id = "ff1.random-battles"

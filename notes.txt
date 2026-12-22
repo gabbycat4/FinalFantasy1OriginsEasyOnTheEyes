@@ -1151,3 +1151,24 @@ CALM BATTLE START RESULT 2 (user 04:13, build-40, run-b2.log): 'the way you ente
   dash -> walk 1.00 -> 0.25; turning straight back 3.00 -> 1.01. Real lag 7 px; settled 7 steps after a stop (doors wait 15 steps).
 - Edge fill simulated with the real camera code: straight dash / stop / turning back 0 wrong px; turning a corner at most 11 game px in one corner.
 - WATCH: doors ('slides after stopping', the bug of Step 3), the picture's edges while dashing, the ship and canoe (2 px a step or more: softer too).
+0040 COMMITTED (user 04:41: 'You've totally fixed the jerky camera'). SOFT DASH CAMERA DONE.
+
+## QUESTION: SIGNS STILL A LITTLE BLURRED WHILE DASHING (user 04:41, dash.mp4; Albert Odyssey's signs are clear). Measured, nothing changed:
+- Same recipe in both: 240 pictures, soft camera, still softening (same shader, same 40 % / 0.06 a step, 0 while moving), linear last step.
+- dash.mp4 (240 a second): the map moves in EVERY picture, evenly, no picture shown twice. run-d1.log: 3 in-betweens for every moving step, producer waits 0.
+- Differences: last step AO 5x -> 4.82, here 4x -> 4.5. Model (1 px letter strokes, eye follows, picture held 1/240 s), contrast left: standing 96 / 97 %,
+  walking 1 px a step 93 %, dash 86 % here, AO's town walk (also 2 px a step) 84 %. 5x or 9x here: 84 / 87 %: nothing to gain.
+- So what is left is the hold blur of 2.25 screen px a picture at dash speed. IDEA (offered, not built): sharpen along the movement while moving (the opposite
+  of still softening, 'motion compensated inverse filtering'), amount by the shown speed.
+
+## REDUCE RANDOM BATTLES (Dec 22 ~04:55, Claude): src/ff1_random_battles.c + package ff1.random-battles, NOT BUILT (no framework patch)
+- THE GAME: one check for towns, dungeons and the world map: overlay 0x800D8784, called from 0x800D2AF8 at the end of each step. Steps since the last battle
+  (byte 0x80083E64) + 1; ground kind (*(u8**)0x80083EEC, 1..12, others leave at once) -> danger level (0x801378EC; dungeons by map, 0x80137870); level's 16
+  chances (pointers 0x80137858, e.g. level 1: 15 18 22 27 33 40 49 60 73 89 109 134 164 201 247 303 of 1024; after 16 steps the last stays); random & 1023 lower
+  than that = state 10 (0x80083E60) -> battle. Random numbers: 0x800117E8 (lagged table of 55).
+- Story battles: scripts 0x800EBCD4 / 0x800EBE8C, never through this check.
+- FEWER: function override: only every 2nd / 3rd check runs (none: never); the rest is skipped. A check without a battle leaves only the step count, the random
+  index and dead stack words behind, so skipping is safe. No RAM is changed, save states carry nothing.
+- Game's own code run offline, 250 battles each, average steps: ground 1: 22 / 44 / 67 (half / third), 3: 16 / 32 / 48, 5: 12 / 25 / 37.
+- Switch 'Fewer Random Battles' (Gameplay), default OFF; option rate = half (default) / third / none. Test: env PSX_FF1_RANDOM_BATTLES=normal|half|third|none (needs the
+  switch on). Log: 'Fewer Random Battles: N steps on battle ground, M checked'.

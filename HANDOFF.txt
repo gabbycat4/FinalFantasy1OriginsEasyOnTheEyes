@@ -194,8 +194,8 @@ UPDATE Dec 22 2026, 04:20: AIRSHIP DONE; CALM BATTLE START WRITTEN
 - Calm Battle Start: patches/0036-ff1-calm-battle-start.patch + switch, NOT BUILT / tested at writing (notes 'CALM BATTLE START').
 TO DO LIST (v1.1, her order):
   1. DONE: Calm Battle Start (0036-0038), start menu glide (0039).
-  2. SOFTER DASH CAMERA: 0040 written, to build and test (notes: SOFT DASH CAMERA).
-  3. Reduce Random Battles (Normal / Fewer / Off).
+  2. DONE: softer dash camera (0040). Idea kept: sharpen along the movement (notes QUESTION: SIGNS).
+  3. REDUCE RANDOM BATTLES: src/ff1_random_battles.c + package written, to build and test (notes).
   4. In-game menu.
   5. README (airship section, F5 / F7 / Tab, all new switches), VERSION 1.1.0, release notes, AppImage, plasma test.
   6. Queue waits after a save state or a 2x battle (cause narrowed down, notes end): small fix in the present thread.
