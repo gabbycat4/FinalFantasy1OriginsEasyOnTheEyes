@@ -98,16 +98,16 @@ static void ff1_widescreen_activate(void) {
     setenv("PSX_FF1_WIDE_SCENES", "1", 0);  /* patch 0017: wide on map pictures only */
     {                                       /* patch 0044: battles and full-screen menus fill the picture */
         char v[16] = "";
-        const char *m = "2";
+        const char *m = "1";
         if (psx_mod_option_value("ff1.widescreen", "widescreen", "battles-menus", v, sizeof v))
-            m = v[0] == 'o' ? "0" : v[0] == 'b' ? "1" : "2";
+            m = v[0] == 'o' ? "0" : v[0] == 's' ? "2" : "1";
         setenv("PSX_FF1_FULL", m, 0);
         fprintf(stdout, "psxrecomp: Widescreen: battles and menus %s\n", m[0] == '0' ? "original" : m[0] == '1' ? "bigger" : "stretched");
     }
     if (psx_mod_set_fixed_display_aspect(16u, 9u))
-        fprintf(stdout, "psxrecomp: Widescreen 16:9 (test) is on\n");
+        fprintf(stdout, "psxrecomp: Widescreen 16:9 is on\n");
     else
-        fprintf(stdout, "psxrecomp: Widescreen 16:9 (test): the aspect was refused\n");
+        fprintf(stdout, "psxrecomp: Widescreen 16:9: the aspect was refused\n");
 }
 
 PSX_MOD_CONSTRUCTOR(ff1_register_easy_on_the_eyes) {

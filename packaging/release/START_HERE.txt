@@ -6,9 +6,15 @@ when prompted. No game disc or retail BIOS image is included. OpenBIOS is bundle
 
 Boots straight into Final Fantasy I (Final Fantasy II is not part of this build).
 
+In-game menu: Share (Select) on the controller, or Ctrl+M.
+Save states: F7. Quick save F5, quick load Shift+F5. Fast forward: hold Tab.
+
 Mods page switches (apply on next launch):
-  Easy on the Eyes: Smooth Motion (240 Hz), Smooth People, Calm Poison Flash,
-                    Hide Poison Flash Completely (off), Hide Critical Hit Flash
-  Gameplay:         World Map Dash (hold Circle on the world map)
+  Easy on the Eyes: Smooth Motion (240 Hz), Smooth People, Gentle Camera,
+                    Still Softening, Calm Battle Start, Calm Poison Flash,
+                    Hide Poison Flash Completely (off), Hide Critical Hit Flash,
+                    Widescreen 16:9 (battles and menus: Bigger)
+  Gameplay:         World Map Dash (hold Circle on the world map),
+                    Battle Speed 2x, Fewer Random Battles (off)
 
 Settings, saves and memory cards live in ~/.local/share and are kept across updates.

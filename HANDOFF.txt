@@ -197,5 +197,5 @@ TO DO LIST (v1.1, her order):
   2. DONE: softer dash camera (0040). Idea kept: sharpen along the movement (notes QUESTION: SIGNS).
   3. DONE: Fewer Random Battles (boss with None still to be checked). Camera leap at doors: DONE (0041).
   4. DONE: in-game menu (0042).
-  5. README (airship section, F5 / F7 / Tab, all new switches), VERSION 1.1.0, release notes, AppImage, plasma test.
-  6. DONE: queue waits (0043). 7. BATTLES + MENUS FULL SCREEN: 0044 written, to build and test (notes end); then 5.
+  5. RELEASE: README, VERSION 1.1.0, release notes written; to do: AppImage, plasma test, GitHub (notes end).
+  6. DONE: queue waits (0043). 7. DONE: battles + menus full screen (0044).

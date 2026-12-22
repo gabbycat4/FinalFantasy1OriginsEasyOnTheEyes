@@ -60,7 +60,7 @@ typedef struct { const char *label; int n; const char *names[4]; int usual; cons
 static const Row kRows[ROWS] = {
     { "Random battles", 4, { "Normal", "Half", "A third", "None" }, 0, "Walk 2 or 3 times as far between." },
     { "Battle speed", 2, { "Normal", "2x" }, 1, "Battles only. The music stays normal." },
-    { "Battles and menus", 3, { "Original", "Bigger", "Stretched" }, 2, "Their size in the wide picture." },
+    { "Battles and menus", 3, { "Original", "Bigger", "Stretched" }, 1, "Their size in the wide picture." },
     { "Camera", 2, { "Instant", "Soft" }, 1, "Soft: starts and stops gently." },
     { "Still softening", 4, { "Off", "30 %", "40 %", "50 %" }, 2, "Softer while nothing moves." },
     { "Save states", 0, { 0 }, 0, "Your saves made in the game stay." },
@@ -84,9 +84,9 @@ static void look(void) {                         /* the switches as this game wa
     char v[16] = "";
     s_val[FEW] = ff1_random_battles_get();
     s_val[BATTLE] = ff1_battle_speed_get() == 2;
-    s_val[FULL] = 2;
+    s_val[FULL] = 1;
     if (psx_mod_option_value("ff1.widescreen", "widescreen", "battles-menus", v, sizeof v))
-        s_val[FULL] = v[0] == 'o' ? 0 : v[0] == 'b' ? 1 : 2;
+        s_val[FULL] = v[0] == 'o' ? 0 : v[0] == 's' ? 2 : 1;
     s_val[CAMERA] = psx_mod_feature_active(kEyes, "gentle-camera");
     s_val[SOFTEN] = 0;
     if (psx_mod_feature_active(kEyes, "still-softening")) {

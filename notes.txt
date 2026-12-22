@@ -1226,3 +1226,7 @@ QUESTION (user 05:45): battle and menu screens stretched to the full width (noth
 - CHECKED: real gpu.c code over all recordings: 430 of 430 such pictures found, 0 map pictures. States 2-4 (battle, shop, camp menu) read from RAM: same first command.
 - WATCH: Items / Magic / Equipment / Status screens (assumed the same blue background, not recorded), spells that change the scenery, game over, battle start / end.
 - If the wide figures bother her: scenery wide, figures in their own shape (option 3 of the previews).
+0044 RESULT (user 06:17, build-48, run-i1.log): 'my eyes think the stretched is just fine'; committed 699b415. Default for others: Bigger (her wish); hers is saved as
+  stretched. Log: waits 0, one kept odd picture (62h white rect 256 x 240).
+RELEASE 1.1.0 PREPARED (Dec 22 ~06:30, Claude): VERSION, README, RELEASE_NOTES_v1.1.0.md, Widescreen default On and no longer 'test'. To do: she reads the README,
+  AppImage, plasma test (60 Hz: Smooth Motion there is untested), tag + GitHub release.

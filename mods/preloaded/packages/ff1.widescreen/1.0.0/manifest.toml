@@ -1,7 +1,7 @@
 format_version = 5
 id = "ff1.widescreen"
 version = "1.0.0"
-name = "Widescreen 16:9 (test)"
+name = "Widescreen 16:9"
 author = "FF1OriginsRecomp"
 description = "The game in 16:9."
 resolver = "declarative"
@@ -12,10 +12,10 @@ game_id = "SLUS-01541"
 
 [[feature]]
 id = "widescreen"
-name = "Widescreen 16:9 (test)"
-description = "Off by default. Shows the world map, towns, castles, caves, the airship and the title screen in 16:9, with Smooth Motion, Gentle Camera and Still Softening. Battles and full-screen menus fill the picture too (see the setting below). Applies on the next launch."
+name = "Widescreen 16:9"
+description = "Enabled by default. Shows the world map, towns, castles, caves, the airship and the title screen in 16:9, with Smooth Motion, Gentle Camera and Still Softening. Battles and full-screen menus fill the picture too (see the setting below). Turn it off for the original 4:3 picture. Applies on the next launch."
 group = "Easy on the Eyes"
-default_enabled = false
+default_enabled = true
 
 [[option]]
 feature = "widescreen"
@@ -24,7 +24,7 @@ label = "Battles and menus"
 description = "Their size in the wide picture. Original: as the game shows them, with black all around. Bigger: the full height, in the same shape. Stretched: the whole picture, about a quarter wider. You can also change it while playing: Share or Ctrl+M."
 group = "Easy on the Eyes"
 type = "choice"
-default = "stretched"
+default = "bigger"
 
 [[option.choice]]
 value = "original"
