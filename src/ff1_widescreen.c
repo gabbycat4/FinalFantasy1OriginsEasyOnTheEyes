@@ -112,6 +112,10 @@ static const Ff1wSite s_air_sky_sites[] = {
     { 0x800C8F4Cu, 0x240200F8u, 0x2402012Cu },   /* addiu v0, zero, 248 -> 300  (x1)           */
     { 0x800C8F70u, 0x240500F8u, 0x2405012Cu },   /* addiu a1, zero, 248 -> 300  (x3)           */
     { 0x800C8F8Cu, 0x24430008u, 0x24430000u },   /* addiu v1, v0, 8     -> 0    (y0, y1)       */
+    /* patch 0034: its lower edge is a stair (an arc of see-through texels from v 45 down); up to v 44 the strip is
+     * whole: a straight horizon. Its place on screen follows the ground (gpu.c). */
+    { 0x800C8F40u, 0x24020030u, 0x2402002Cu },   /* addiu v0, zero, 48  -> 44   (v2, v3)       */
+    { 0x800C8F90u, 0x24420029u, 0x24420028u },   /* addiu v0, v0, 41    -> 40   (y2, y3)       */
 };
 
 #define FF1W_N(a) ((int)(sizeof a / sizeof a[0]))

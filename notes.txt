@@ -751,7 +751,7 @@ AIRSHIP A2b (23:12, airdump-20261220-231145 = new tool 'tools/ff1_measure.py air
   camera y -8 (UP) = ground rows move UP the screen by half a row (the view looks 'down the map').
 - The ground's cells are on texture pages 094/098/09A (tile ids split over pages), each cell drawn once per page layer; the
   game shades far rows with other CLUTs (7BF0..7F30: haze per row), so a cell changes palette when it changes row.
-- The open sea is a 4-tile pattern (uv 00/10/20/30, v 0) that is not tied to the world grid when moving up/down.
+- (WRONG, see A10: the sea is tied to the grid) - The open sea is a 4-tile pattern (uv 00/10/20/30, v 0) that is not tied to the world grid when moving up/down.
 - Offline warp test (tools in the Claude workspace, renders of the quads' texture coords): sliding frame P along the plane by
   the camera move reproduces frame P+1: 97 % of pixels within 1 texel sideways, 90 % up/down (linear between row edges is as
   good as a smooth curve); the centre x does not matter for up/down. Real shader text run on llvmpipe: 96 % / 88 %.
@@ -1034,3 +1034,49 @@ A9 (Dec 22 ~03:10, Claude): patches/0032-ff1-airship-exact-corners.patch (after 
   Test (compiled code on the RAM of slots 1, 6, 7, 9; 5 moves each; 7 take-off tilts): 100 % of corners match in wide; with the
   game's 27 columns all but the leftover row 17. Slide of a picture vs the next real one: sideways 0.40 px rms -> 0.00, up/down
   0.57 -> 0.10. Row edges go to the renderer exact too; the slide's centre is x 120 in 4:3 as well.
+A9 RESULT (user 03:03, build-35, run-a9.log): 0032 'looked good'; exact corners 100 % (left as the game's 0). Open: (1) landing /
+  take-off 'glitches out' (landingtakingoff.mp4, 8x slow motion); (2) BIGGEST: the water 'super blurry', worse up/down than
+  sideways, 'strange flicker' when turning from left to up / down.
+A10 (Dec 22 ~03:25, Claude): patches/0033-ff1-airship-calm-sea-takeoff.patch (after 0032), NOT BUILT.
+- VIDEO: no torn pictures; the ground moves only every 4th refresh = the game's 60 steps/s, up to 1.6 px each, no in-betweens (they
+  counted as 'still' pairs).
+- TAKE-OFF / LANDING in-betweens: gpu.c sends tilt + zoom + camera of the picture (mark 10); same camera and another tilt/zoom ->
+  the plane of the in-between moment by the game's formula (ff1_plane, ff1_morph_rows). Checked against the emulator's exact
+  corners for 7 tilts: error <= 0.09 px. Sky strip and airship are 'people' pieces there and glide with Smooth People.
+- WATER: CORRECTION of A2b: the sea IS tied to the world grid (airdump: 0 of 299 pictures with a changed cell). Every open-sea tile
+  is the same picture of 1-texel level dashes; flying up/down moves them ACROSS the thin side, 2 px a refresh = twice their
+  thickness (strobing); sideways they overlap. Our sampling adds no flicker (dash contrast constant over the in-betweens).
+- CALM SEA: while the airship moves, the dash colours of the water tiles go 75 % towards the water's own blue (deep 7,7,18, shallow
+  10,10,22; not froth / blends) in ~10 steps, back when hovering. PSX_FF1_AIR_SEA_CALM=0..100. Real shader run on llvmpipe with the
+  VRAM of slot 9: contrast 45.5 -> 11.4, land unchanged.
+- PRODUCER WAITS still there, now during flight too (0 -> 905, 545 ms total; queue high 14-15 of 16 from the start). Not understood;
+  next run writes PSX_PRESENT_LOG (dropped / late pictures) and PSX_FF1_CAMERA_LOG (moves at turns).
+A10 RESULT (user 03:19, build-36, run-a10.log, turns.csv, present.csv; airshipwater / landingwiththesky / landingtakingoffbyelfland.mp4):
+  water flicker gone, but 'flashes blue' at every start / stop (= the dashes fading out and in) and still blurry; the sky 'clips'
+  when landing; Elfland landing 'better, still off by a bit'. Logs: producer waits 0, queue high 9, 2 dropped of 30205 pictures
+  (so the waits of run-a9 came from outside or from its session, not from the wide airship); direct turns have no pause.
+A11 (Dec 22 ~03:50, Claude): patches/0034-ff1-airship-camera.patch (after 0033) + src/ff1_widescreen.c, NOT BUILT. FF2's recipe
+  (FF2 notes Steps 2c-2i, 3a-3d) with FF1's exact formula:
+- WATER: constant softness in the air (default 50 %, PSX_FF1_AIR_SEA_CALM), changing only with the tilt of take-off / landing.
+- AIR CAMERA: shown camera trails the game's: +-1.25 px a step (PSX_FF1_AIR_EASE, 0 = off), full speed after ~7 steps, 21.7 px
+  behind while cruising, corners become curves. The ground of the last 8 pictures is kept (s_ff1g); each shown picture = the
+  nearest one slid by the exact plane, edges from two others beyond it. Offline flight right / up / stop: speed ramps 0.31 .. 2.00
+  px a refresh, ends exactly on the game's camera; 5 test pictures against a direct drawing at the same fractional camera: 99.99-
+  100 % of pixels within 1/4 game px (real shader). Softening follows the shown speed. A parked ship is moved with the ground.
+- TILT eased (0.2 x + 0.8 smoothstep) for take-off / landing, drawn directly at the eased tilt; same length and end points.
+- SKY: the game slides it out behind the 8 px top bar, which the wide picture does not have: 4-9 px of it popped at both ends. Now its
+  lower edge stays 2.5 px below the ground's far edge (gone by tilt 10); texture only to v 44 = straight edge (v 45+ is a stair of
+  see-through texels).
+- Known limits: the 16x8 shadow / the landing ring keep the ground of the newest picture under them; when stopping, the picture source can
+  jump by a few steps of the waves' own drift (<= 0.6 texel).
+A11 RESULT (user 03:32, build-37, run-a11.log): 'so awesome ... so close to that FF2 presentation. It looks beautiful.' Waits 0.
+  Left: 'almost like a flicker or screen change with both landing and taking off' (LandingAndTakeoff.mp4).
+A12 (Dec 22 ~04:05, Claude): patches/0035-ff1-airship-same-land.patch (after 0034), NOT BUILT.
+- VIDEO: one whole-picture change at each of the 6 switches foot <-> air (frames 28, 505, 802, 1299, 1576, 2037): ~half a game px
+  sideways, and darker in the air.
+- CAUSE 1: a flying tile's right side has u0 + 15 (0x800C9374 / 0x800C93A8 take 1 off so 256 fits a byte): 15 texel columns stretched over
+  16 px, the last one never shown. Tiles at the sheet's right edge are 14 wide, at its bottom 15 high. Now all 16 x 16, as on
+  foot, and sampling is held inside the tile.
+- CAUSE 2: the PS1 dithers polygons (flying) but never rectangles (walking), E1 bit 9 is on: up to one colour step darker, with a 4x4
+  dot pattern that also rode on the moving ground. Off for the airship's ground only.
+- Real shader, 256 tiles: pixels that differ between walking and flying at tilt 0: 41.0 % -> 0.0 %; brightness 46.86 -> 49.03 = on foot.

@@ -179,3 +179,10 @@ NEXT: her test (still 4:3: must look and land as the original; log 'airship grou
   NOT BUILT at writing. After her verdict: softening off while flying, exact sub-pixel ground corners, gentle start/stop.
 - 02:49: wide airship tested by her: 'amazing'. Next written: patches/0032-ff1-airship-exact-corners.patch (exact ground corners +
   softening really off while flying; notes 'A9'), NOT BUILT at writing. Then: gentle start/stop.
+- 03:03: 0032 good. Then written: patches/0033 (calm sea while flying + take-off/landing in-betweens; notes 'A10'), NOT BUILT at
+  writing. Next run writes measurements/turns.csv + present.csv: look at turns and at the producer waits. Then gentle start/stop.
+- 03:19: 0033: flicker gone, but fading dashes 'flash blue'. Then written: patches/0034-ff1-airship-camera.patch (FF2-style eased
+  airship camera, eased tilt, sky tied to the horizon, constant water softness; notes 'A11'), NOT BUILT at writing.
+- 03:32: 0034 (FF2-style airship camera) 'beautiful'. Then written: patches/0035-ff1-airship-same-land.patch (no picture change at
+  take-off / landing; notes 'A12'), NOT BUILT at writing. After that the airship is done unless she sees more. Rest of her v1.1 list:
+  Calm Battle Start, water rate, Reduce Random Battles, in-game menu, README (incl. airship text), v1.1 release.
