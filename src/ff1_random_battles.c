@@ -17,6 +17,8 @@
  * 0x800EBE8C) and never come here. Nothing is written into the game's memory.
  * For one run: PSX_FF1_RANDOM_BATTLES=normal|half|third|none.
  */
+#include "ff1_comfort.h"
+#include "func_override.h"
 #include "mod_plugins.h"
 #include "cpu_state.h"
 
@@ -70,6 +72,13 @@ static void ff1r_activate(void) {
         (void)ff1r_set("half");
 }
 
+/* The in-game menu's choices: 0 normal, 1 half, 2 a third, 3 none */
+int ff1_random_battles_get(void) { return s_every == 0 ? 3 : s_every - 1; }
+void ff1_random_battles_set(int choice) {
+    static const char *const name[4] = { "normal", "half", "third", "none" };
+    if (choice >= 0 && choice < 4) (void)ff1r_set(name[choice]);
+}
+
 static int ff1r_changed(const char *option, const char *value) {
     return option && value && !strcmp(option, "rate") ? ff1r_set(value) : 0;
 }
@@ -78,5 +87,6 @@ PSX_MOD_CONSTRUCTOR(ff1_register_random_battles) {
     static const uint32_t words[4] = { 0x3C048008u, 0x8C833EECu, 0x27BDFFC8u, 0xAFBF0034u };
     (void)psx_mod_register_activation_plugin("ff1.random-battles", ff1r_activate);
     (void)psx_mod_register_option_changed_plugin("ff1.random-battles", ff1r_changed);
-    (void)psx_mod_register_function_override("ff1.random-battles:check", FF1R_CHECK, ff1r_check, words, 4, 40);
+    /* Always there (not only with the launcher's switch): the in-game menu can turn it on. Normal = it always declines. */
+    (void)func_override_add_guarded("ff1.random-battles:check", FF1R_CHECK, ff1r_check, words, 4, 40);
 }

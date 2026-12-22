@@ -1186,3 +1186,18 @@ RANDOM BATTLES RESULT (user 04:59, build-44, run-e1.log): 'worked good', almost 
   8 layers. Something drawn after the fade (never seen) = the game's own picture.
 - CHECKED with the real shader, 1-8 layers: faded picture = the game's (0 px differ), faded + trailing = trailing, then faded (0 px). Old way: 100 % of the pixels
   without trailing.
+0041 RESULT (user 05:21, run-f1.log): 'It's perfect. It ran incredibly.' Committed 8008e7d. CAMERA AT DOORS DONE.
+QUESTION (user 05:21): is the airship's camera soft like the dash? YES, since 0034, with its own code (ff1a_step): 1.25 px a step each step, up to 8 px a step =
+  7 steps to full speed (dash: 0.25 up to 2 = 8 steps), the same way down, turning back at most twice that; ~22 px behind (run-a12.log), never cut short.
+  To try softer / firmer without building: PSX_FF1_AIR_EASE (default 1.25, smaller = softer, 1 is the softest allowed; 0 = off). Taking off / landing also eased (0035).
+
+## IN-GAME MENU (Dec 22 ~05:45, Claude): patches/0042-game-panel-in-game-menu.patch + src/ff1_comfort_menu.c / .h, NOT BUILT
+- As Albert's (user: 'the same way Albert works is great'): Share alone or Ctrl+M; the game and sound wait. Rows: Random battles Normal / Half / A third / None, Battle speed
+  Normal / 2x, Camera Instant / Soft, Still softening Off / 30 / 40 / 50 %, Save states (Cross: the F7 screen; F7 and Select+R1 still open it directly).
+- SHARE CHANGED: it opened the save state screen (0008); now this menu, one row further.
+- Framework: a small 'panel' the game's code registers (psx_host_menu.h), pause loop host_panel_pause_loop (sound paused, present_session_reset after, as
+  runtime_menu_host_loop), drawn in whole pixels in the middle over the held picture. Leaves to the state screen only when Cross is up (else it would load at once).
+- Choices are kept in the launcher's own selection (mods/state.toml): menu and Mods page always agree. Still Softening has a new option 'Strength' there.
+- Live: random battles and battle speed directly (their function overrides are now always armed, func_override_add_guarded, and decline at Normal); camera and
+  softening by mark 15 to the renderer, in order. Camera Instant = also the airship. Rows without Smooth Motion / Smooth People are grey.
+- CHECKED offline: menu logic with stubs (held buttons at opening ignored, saves, marks, rows), pictures measurements/menu/panel.png, all files compile.

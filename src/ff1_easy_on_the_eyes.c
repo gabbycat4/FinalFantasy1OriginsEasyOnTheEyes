@@ -78,7 +78,9 @@ static void ff1_calm_battle_activate(void) {   /* patch 0036 */
 }
 
 static void ff1_still_soft_activate(void) {
-    ff1_default("PSX_FF1_STILL_SOFT", "40");
+    char v[16] = "";
+    if (!psx_mod_option_value("ff1.easy-on-the-eyes", "still-softening", "strength", v, sizeof v)) snprintf(v, sizeof v, "40");
+    ff1_default("PSX_FF1_STILL_SOFT", v);
     fprintf(stdout, "psxrecomp: Still Softening is on\n");
 }
 

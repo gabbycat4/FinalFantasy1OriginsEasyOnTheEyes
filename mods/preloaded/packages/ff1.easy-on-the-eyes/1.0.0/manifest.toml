@@ -83,6 +83,27 @@ description = "Enabled by default. Needs Smooth Motion. For monitors: a scrollin
 group = "Easy on the Eyes"
 default_enabled = true
 
+[[option]]
+feature = "still-softening"
+id = "strength"
+label = "Strength"
+description = "How soft a still picture is. 40 % is the usual value. You can also change it while playing: Share or Ctrl+M."
+group = "Easy on the Eyes"
+type = "choice"
+default = "40"
+
+[[option.choice]]
+value = "30"
+label = "30 %"
+
+[[option.choice]]
+value = "40"
+label = "40 %"
+
+[[option.choice]]
+value = "50"
+label = "50 %"
+
 [[plugin]]
 feature = "still-softening"
 id = "ff1.still-softening"

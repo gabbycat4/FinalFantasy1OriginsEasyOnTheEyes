@@ -18,6 +18,8 @@
  * keeps its phase in the word at 0x80176F40, and phase 3 is the one that calls
  * the choosing routine (0x800C8FF8) once per step.
  */
+#include "ff1_comfort.h"
+#include "func_override.h"
 #include "mod_plugins.h"
 
 #include <stdint.h>
@@ -30,6 +32,7 @@ int  psx_host_battle_speed_active(void);
 #define FF1B_PHASE_CHOOSING 3u
 
 static int s_in_battle = 0, s_skip = 0;
+static int s_speed = 1, s_plugin = 0;            /* chosen speed; the launcher's switch was on at the start */
 static unsigned long s_steps = 0, s_choosing = 0, s_calls = 0, s_left_out = 0;
 
 static int ff1b_battle_code_present(void) {
@@ -48,14 +51,14 @@ static void ff1_battle_speed_vblank(void) {
         s_in_battle = battle;
         if (battle) {
             s_steps = s_choosing = s_calls = s_left_out = 0;
-            fprintf(stdout, "psxrecomp: Battle Speed: battle, 2x (1x while choosing)\n");
+            fprintf(stdout, "psxrecomp: Battle Speed: battle, %s\n", s_speed == 2 ? "2x (1x while choosing)" : "1x");
         } else {
             fprintf(stdout, "psxrecomp: Battle Speed: battle over, 1x "
                     "(%lu fast steps, %lu steps choosing, music routine: %lu calls, %lu left out)\n",
                     s_steps, s_choosing, s_calls, s_left_out);
         }
     }
-    psx_host_request_battle_speed(battle && !choosing ? 2 : 1);
+    psx_host_request_battle_speed(battle && !choosing && s_speed == 2 ? 2 : 1);
     if (choosing) s_choosing++;
     if (psx_host_battle_speed_active() == 2) s_steps++;
 }
@@ -77,14 +80,20 @@ static void ff1_battle_speed_reset(void) {
 
 static void ff1_battle_speed_activate(void) {
     ff1_battle_speed_reset();
+    s_speed = 2; s_plugin = 1;
     fprintf(stdout, "psxrecomp: Battle Speed 2x is on\n");
 }
+
+/* The in-game menu */
+int ff1_battle_speed_get(void) { return s_speed; }
+void ff1_battle_speed_set(int speed) { s_speed = speed == 2 ? 2 : 1; }
+void ff1_battle_speed_tick(void) { if (!s_plugin) ff1_battle_speed_vblank(); }
 
 PSX_MOD_CONSTRUCTOR(ff1_register_battle_speed) {
     static const uint32_t music_words[4] = {
         0x27BDFFC8u, 0x3C02800Cu, 0x8C42286Cu, 0x24030001u };
     (void)psx_mod_register_vblank_plugin("ff1.battle-speed", ff1_battle_speed_vblank);
     (void)psx_mod_register_activation_plugin("ff1.battle-speed", ff1_battle_speed_activate);
-    (void)psx_mod_register_function_override("ff1.battle-speed:music", 0x80031560u,
-                                             ff1_battle_speed_music, music_words, 4, 0);
+    /* Always there: the in-game menu can turn 2x on. At 1x it always declines. */
+    (void)func_override_add_guarded("ff1.battle-speed:music", 0x80031560u, ff1_battle_speed_music, music_words, 4, 0);
 }
