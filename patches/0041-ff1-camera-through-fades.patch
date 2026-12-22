@@ -1,0 +1,208 @@
+--- a/runtime/src/gpu.c	2026-12-22 10:03:47.777000000 +0000
++++ b/runtime/src/gpu.c	2026-12-22 10:03:47.780000000 +0000
+@@ -8106,6 +8106,8 @@
+     s_ff1a_frames++;
+ }
+ 
++/* patch 0041: 0 = no fade yet, 1 = the fade was drawn, 2 = something came after it */
++static int s_ff1l_sealed = 0;
+ static void ff1l_note_cmd(uint8_t op) {
+     if (s_ff1l_on < 0) {
+         const char *e = getenv("PSX_FF1_LAYERS");
+@@ -8129,6 +8131,7 @@
+             }
+             s_ff1a_run = 0; s_ff1a_quads = 0; s_ff1a_ne = 0;
+             s_ff1l_in = 1;
++            s_ff1l_sealed = 0;                          /* patch 0041 */
+             s_ff1l_cls = -1;
+             s_ff1l_over = 0;
+             s_ff1l_first = 0;
+@@ -8144,6 +8147,25 @@
+         }
+     }
+     if (!s_ff1l_in || op < 0x20 || op > 0x7F) return;   /* drawing commands only */
++    /* patch 0041: the fade at doors and stairs: one grey 62h rect over the whole picture, the last thing drawn (E1 semi
++     * mode 2 = taken away, 1 = added; 19 more a step, 14 steps). As a fixed layer it changed EVERY pixel, so the whole
++     * picture stood where the game has it: the trailing camera leapt to its place at the first step of a fade. The
++     * layers end before it (mark 13) and the backend puts the fade over the finished picture. */
++    if (s_ff1l_sealed) {
++        if (s_ff1l_sealed == 1) gr_ff1_layer_mark(14, 0, 0, 0, 0);
++        s_ff1l_sealed = 2;
++        return;
++    }
++    if ((op & 0xFE) == 0x62 && s_ff1l_ncur >= 32 && gp0_cmd_buf[1] == 0 &&
++        (gp0_cmd_buf[2] & 0xFFFFu) >= 256u && (gp0_cmd_buf[2] >> 16) >= 240u) {
++        const uint32_t g = gp0_cmd_buf[0] & 0xFFu, semi = (s_ff1l_tp >> 5) & 3u;
++        if ((gp0_cmd_buf[0] & 0xFFFFFFu) == g * 0x010101u && (semi == 1 || semi == 2)) {
++            if (s_ff1l_first) { ff1l_vote_and_send(); s_ff1l_first = 0; }
++            gr_ff1_layer_mark(13, semi == 2 ? -(int)(g >> 3) : (int)(g >> 3), 0, 0, 0);
++            s_ff1l_sealed = 1;
++            return;
++        }
++    }
+     /* patch 0023: the airship's ground run (first thing after the FILL) */
+     if (s_ff1l_cls < 0 && !s_ff1a_run && s_ff1a_quads == 0 && (op & 0xFC) == 0x2C && ff1a_ground_quad()) {
+         s_ff1a_run = 1; s_ff1a_quads = 1; s_ff1l_cls = 0;
+--- a/runtime/src/gpu_gl_renderer.c	2026-12-22 10:03:47.779000000 +0000
++++ b/runtime/src/gpu_gl_renderer.c	2026-12-22 10:03:47.781000000 +0000
+@@ -10238,7 +10238,7 @@
+  * present_target_quad as a real frame. PSX_FF1_INBETWEEN=1 enables, with the
+  * display-clock present thread (pt_set_next_phase). PSX_FF1_SHOW_MAP=1 shows
+  * the first (map) snapshot instead (eye check of the sorting). */
+-#define FF1_MAX_LAYERS 6
++#define FF1_MAX_LAYERS 8                           /* patch 0041: was 6, too few in some towns */
+ #define FF1_FRAMES 4
+ /* patch 0004 (Smooth People): sprite pieces (GP0 2Ch-2Fh in fixed runs) and the
+  * people they form. A person is one CLUT's touching pieces; it can span two
+@@ -10276,6 +10276,7 @@
+     int    tz; float tilt, zoom; uint32_t tcam;  /* patch 0033: the plane's tilt (degrees), zoom, camera */
+     int    a2; float ae[2];                      /* patch 0034: kept in the ground ring; game camera - shown */
+     int    bs;                                   /* patch 0036: step of the battle start (0 = none) */
++    int    sealed; float fade;                   /* patch 0041: the layers end before the fade; how much it adds */
+ } Ff1Frame;
+ static Ff1Frame s_ff1f[FF1_FRAMES];
+ static int      s_ff1_draw = -1, s_ff1_last = -1;
+@@ -10288,6 +10289,8 @@
+ static int      s_ff1l_show = -1, s_ff1_inb = -1;
+ static GLuint   s_ff1_prog = 0, s_ff1_comp_tex = 0, s_ff1_comp_fbo = 0;
+ static int      s_ff1_comp_w = 0, s_ff1_comp_h = 0;
++static float    s_ff1_fade_now = 0.f, s_ff1_fade_to = 0.f, s_ff1h_fade = 0.f;     /* patch 0041 */
++static GLint    s_ff1_uFade;
+ static GLint    s_ff1_uL[FF1_MAX_LAYERS], s_ff1_uN, s_ff1_uCls0, s_ff1_uCls1, s_ff1_uShift, s_ff1_uRect;
+ static GLint    s_ff1_uNs, s_ff1_uSr, s_ff1_uSx;                      /* patch 0004 */
+ static int      s_ff1_ppl = -1;
+@@ -10335,8 +10338,9 @@
+ static const char *FF1_COMP_FS =
+     "#version 330\n"
+     "in vec2 v_uv; out vec4 o;\n"
+-    "uniform sampler2D L0, L1, L2, L3, L4, L5; uniform float u_dim;\n"   /* u_dim: patch 0036 */
+-    "uniform int u_n; uniform ivec4 u_cls0; uniform ivec2 u_cls1; uniform vec2 u_shift;\n"
++    "uniform sampler2D L0, L1, L2, L3, L4, L5, L6, L7; uniform float u_dim;\n"   /* u_dim: patch 0036 */
++    "uniform vec2 u_fade;\n"   /* patch 0041: x = added by the fade now, y = already in the last shown picture (LH) */
++    "uniform int u_n; uniform ivec4 u_cls0, u_cls1; uniform vec2 u_shift;\n"
+     /* patch 0004: person rects (uv x0,y0,x1,y1) per layer and their shift (uv) */
+     "uniform int u_ns; uniform vec4 u_sr[32]; uniform vec4 u_sx[32];\n"
+     /* patch 0005: x = poison green (0..1), y = how far towards the game's 50/50 flash */
+@@ -10403,16 +10407,19 @@
+     "  if (u_n > 3) lay(3, u_cls0.w, L3, L2, c);\n"
+     "  if (u_n > 4) lay(4, u_cls1.x, L4, L3, c);\n"
+     "  if (u_n > 5) lay(5, u_cls1.y, L5, L4, c);\n"
++    "  if (u_n > 6) lay(6, u_cls1.z, L6, L5, c);\n"
++    "  if (u_n > 7) lay(7, u_cls1.w, L7, L6, c);\n"
+     "  if (u_edge.z > 0.0 && !inr(v_uv, u_edge)) {\n"
+-    "    c = u_n > 5 ? textureLod(L5, v_uv, 0.0) : u_n > 4 ? textureLod(L4, v_uv, 0.0) : u_n > 3 ? textureLod(L3, v_uv, 0.0)\n"
++    "    c = u_n > 7 ? textureLod(L7, v_uv, 0.0) : u_n > 6 ? textureLod(L6, v_uv, 0.0) : u_n > 5 ? textureLod(L5, v_uv, 0.0) : u_n > 4 ? textureLod(L4, v_uv, 0.0) : u_n > 3 ? textureLod(L3, v_uv, 0.0)\n"
+     "      : u_n > 2 ? textureLod(L2, v_uv, 0.0) : u_n > 1 ? textureLod(L1, v_uv, 0.0) : textureLod(L0, v_uv, 0.0);\n"
+-    "    o = vec4(c.rgb * u_dim, c.a); return; }\n"
++    "    o = vec4(clamp(c.rgb + u_fade.x, 0.0, 1.0) * u_dim, c.a); return; }\n"
+     "  if (u_tint.y > 0.0) c.rgb = mix(c.rgb, (c.rgb + vec3(0.0, u_tint.x, 0.0)) * 0.5, u_tint.y);\n"
++    "  float fd = u_fade.x;\n"
+     "  if ((u_fill.x > 0.5 || u_fill.y > 0.5) && !in01(v_uv - (u_cls0.x == 1 ? u_shift : vec2(0.0)))) {\n"
+     "    vec2 qn = v_uv - u_nsh, qh = v_uv - u_hsh;\n"
+     "    if (u_fill.x > 0.5 && in01(qn)) c = textureLod(LN, qn, 0.0);\n"
+-    "    else if (u_fill.y > 0.5 && in01(qh)) c = textureLod(LH, qh, 0.0); }\n"
+-    "  o = vec4(c.rgb * u_dim, c.a); }\n";
++    "    else if (u_fill.y > 0.5 && in01(qh)) { c = textureLod(LH, qh, 0.0); fd = u_fade.x - u_fade.y; } }\n"
++    "  o = vec4(clamp(c.rgb + fd, 0.0, 1.0) * u_dim, c.a); }\n";
+ 
+ static int ff1_env(int *cache, const char *name) {
+     if (*cache < 0) { const char *e = getenv(name); *cache = (e && e[0] == '1') ? 1 : 0; }
+@@ -10508,6 +10515,15 @@
+     glBindTexture(GL_TEXTURE_2D, (GLuint)tex_prev);
+ }
+ 
++static void ff1_last_layer(Ff1Frame *F) {
++    if (F->n < FF1_MAX_LAYERS) {
++        const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : F->cur == 0 ? 0 : 1 - F->cls[F->n - 1];
++        ff1_snap(F, F->n);
++        F->cls[F->n] = c;
++        F->n++;
++    } else F->overflow = 1;
++}
++
+ static void glb_ff1_layer_mark(int op, int a, int b, int c, int d) {
+     if (!s_ctx || !s_raster_ok || s_hiw || !s_hr_fbo) return;
+     if (op == 0) {                                   /* BEGIN */
+@@ -10526,6 +10542,7 @@
+         F->air = 0; F->an = 0; F->airpair = 0;           /* patch 0023 */
+         F->tz = 0; F->a2 = 0; F->ae[0] = F->ae[1] = 0.f; /* patch 0033, 0034 */
+         F->bs = 0;                                       /* patch 0036 */
++        F->sealed = 0; F->fade = 0.f;                    /* patch 0041 */
+         s_ff1_draw = idx;
+         return;
+     }
+@@ -10552,6 +10569,14 @@
+         ff1_calm_step(b);                                /* patch 0033, 0034 */
+     } else if (op == 10) {                           /* TILT (patch 0033): tilt and zoom (20.12), camera */
+         F->tz = 1; F->tilt = (float)a / 4096.f; F->zoom = (float)b / 4096.f; F->tcam = (uint32_t)c;
++    } else if (op == 13) {                           /* FADE (patch 0041): the picture before it is the last layer */
++        ff1_last_layer(F);
++        float r, g, b;
++        const int k = a < 0 ? -a : a;
++        c5_to_float((uint16_t)(k | k << 5 | k << 10), &r, &g, &b);
++        F->sealed = 1; F->fade = a < 0 ? -r : r;
++    } else if (op == 14) {                           /* drawn after the fade: not expected, show the game's own picture */
++        F->overflow = 1;
+     } else if (op == 12) {                           /* MENU (patch 0039): keep this picture's triangles */
+         flush_flat_batch(); flush_tex_batch();
+         Ff1MnRec *R = &s_mnr[s_ff1_draw];
+@@ -10906,7 +10931,7 @@
+         s_ff1_prog = build_program(PRESENT_VS, FF1_COMP_FS);
+         if (!s_ff1_prog) { s_ff1_prog = (GLuint)-1; fprintf(stdout, "psxrecomp: FF1 in-betweens: shader failed\n"); }
+         else {
+-            static const char *nm[FF1_MAX_LAYERS] = { "L0", "L1", "L2", "L3", "L4", "L5" };
++            static const char *nm[FF1_MAX_LAYERS] = { "L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7" };
+             for (int i = 0; i < FF1_MAX_LAYERS; i++) s_ff1_uL[i] = p_glGetUniformLocation(s_ff1_prog, nm[i]);
+             s_ff1_uN = p_glGetUniformLocation(s_ff1_prog, "u_n");
+             s_ff1_uCls0 = p_glGetUniformLocation(s_ff1_prog, "u_cls0");
+@@ -10931,6 +10956,7 @@
+             s_ff1_uAirFill = p_glGetUniformLocation(s_ff1_prog, "u_airfill");
+             s_ff1_uAirG = p_glGetUniformLocation(s_ff1_prog, "u_airg");
+             s_ff1_uDim = p_glGetUniformLocation(s_ff1_prog, "u_dim");
++            s_ff1_uFade = p_glGetUniformLocation(s_ff1_prog, "u_fade");
+             s_ff1_uLG = p_glGetUniformLocation(s_ff1_prog, "LG");
+         }
+     }
+@@ -10975,7 +11001,9 @@
+     p_glUniform1i(s_ff1_uN, P->n);
+     p_glUniform1f(s_ff1_uDim, s_ff1_dim);            /* patch 0036 */
+     p_glUniform4i(s_ff1_uCls0, cl[0], cl[1], cl[2], cl[3]);
+-    p_glUniform2i(s_ff1_uCls1, cl[4], cl[5]);
++    p_glUniform4i(s_ff1_uCls1, cl[4], cl[5], cl[6], cl[7]);
++    s_ff1_fade_now = P->fade + (t > 0.f ? (s_ff1_fade_to - P->fade) * t : 0.f);       /* patch 0041 */
++    p_glUniform2f(s_ff1_uFade, s_ff1_fade_now, s_ff1h_fade);
+     p_glUniform2f(s_ff1_uShift, sx / PW, sy / (float)P->h);
+     {   /* patch 0019: edge fill (wide only) */
+         const int nok = wide && N && N->n > 0 && N->wok[N->n - 1] && N->ww == P->ww && N->scale == P->scale && N->h == P->h;
+@@ -11315,12 +11343,8 @@
+     }
+     if (!F) return NULL;
+     s_ff1st.finals++;
+-    if (F->n < FF1_MAX_LAYERS) {
+-        const int c = F->n == 0 ? (F->has_phase ? 1 : 0) : F->cur == 0 ? 0 : 1 - F->cls[F->n - 1];
+-        ff1_snap(F, F->n);
+-        F->cls[F->n] = c;
+-        F->n++;
+-    } else F->overflow = 1;
++    if (!F->sealed) ff1_last_layer(F);               /* patch 0041 */
++    s_ff1_fade_to = F->fade;
+     F->state = 2;
+     Ff1Frame *P = (s_ff1_last >= 0 && s_ff1f[s_ff1_last].state == 2) ? &s_ff1f[s_ff1_last] : NULL;
+     if (P && P != F) P->state = 2;
+@@ -11451,7 +11475,7 @@
+     *dx = F->px;
+     *dy = F->py;
+     s_ff1_air_now = F->airpair;                      /* patch 0023 */
+-    if (!*dx && !*dy && !(ppl && P->people_move) && !(s_ff1_morph.on && F->airpair) &&
++    if (!*dx && !*dy && P->fade == F->fade /* 0041 */ && !(ppl && P->people_move) && !(s_ff1_morph.on && F->airpair) &&
+         !(air2 && (P->tilt != F->tilt || P->ae[0] != F->ae[0] || P->ae[1] != F->ae[1])) && P->ta == 0.f && F->ta == 0.f &&
+         P->cx == 0.f && P->cy == 0.f && F->cx == 0.f && F->cy == 0.f) { s_ff1st.zero++; return F; }
+     if (!*dx && !*dy) s_ff1ps.still_pairs++;
+@@ -12200,6 +12224,7 @@
+ }
+ /* After a wide compose was shown: it becomes the history. */
+ static void ff1_wide_hist_store(const Ff1Frame *P, float sx, float sy) {
++    s_ff1h_fade = s_ff1_fade_now;                    /* patch 0041 */
+     const int W = s_ff1_comp_w, H = s_ff1_comp_h;
+     GLint rd = 0, dr = 0;
+     glGetIntegerv(0x8CAA, &rd); glGetIntegerv(0x8CA6, &dr);

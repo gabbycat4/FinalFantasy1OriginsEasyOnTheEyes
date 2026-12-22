@@ -1172,3 +1172,17 @@ CALM BATTLE START RESULT 2 (user 04:13, build-40, run-b2.log): 'the way you ente
 - Game's own code run offline, 250 battles each, average steps: ground 1: 22 / 44 / 67 (half / third), 3: 16 / 32 / 48, 5: 12 / 25 / 37.
 - Switch 'Fewer Random Battles' (Gameplay), default OFF; option rate = half (default) / third / none. Test: env PSX_FF1_RANDOM_BATTLES=normal|half|third|none (needs the
   switch on). Log: 'Fewer Random Battles: N steps on battle ground, M checked'.
+RANDOM BATTLES RESULT (user 04:59, build-44, run-e1.log): 'worked good', almost to Garland with one battle; committed 876e9ee. She asks for a switch while playing
+  -> in-game menu (next). The option can already change live (ff1r_changed). NOT TESTED YET: boss with None.
+
+## CAMERA LEAPS AT DOORS: patches/0041-ff1-camera-through-fades.patch (after 0040, gpu.c + renderer), NOT BUILT
+- MEASURED (dashcamerajolt.mp4, 240 a second): the map runs evenly up to the door, then jumps 19 camera px (~6 game px) in ONE picture when dashing, 3-4 px (~1 game
+  px) when walking, both going in and out; the fade starts right after it.
+- CAUSE: the fade is one grey 62h rect 256x240, last in the list (E1 0x240, +19 a step, 14 steps: gpudump-20261220-193530). As a fixed layer (window) every pixel
+  'differs', so the whole picture was shown where the game has it: the camera's trailing vanished at the first fade step. Old since patch 0012: also the real
+  reason for 'judder at doors' (Dec 20); a 9 px dash trail made it 3 x bigger. The '15 steps the party waits' ARE the fade.
+  Second: 26 pictures a door 'not wide' = layer overflow in some towns (6 layers were too few).
+- FIX: layers end before the fade (mark 13), the fade is put over the finished picture in the shader (u_fade), and it is in-between too (56 levels instead of 14).
+  8 layers. Something drawn after the fade (never seen) = the game's own picture.
+- CHECKED with the real shader, 1-8 layers: faded picture = the game's (0 px differ), faded + trailing = trailing, then faded (0 px). Old way: 100 % of the pixels
+  without trailing.
